@@ -839,14 +839,28 @@ static void close_session_tab(int index)
 		}
 	}
 
+	multi_output_log(LOG_INFO, "[Multi-Output Canvas] Close requested for session %s; active_outputs=%s",
+			 dock->GetSessionId().toUtf8().constData(), dock->HasActiveOutputs() ? "yes" : "no");
 	dock->RequestStopForClose();
 	sessionTabs->setTabText(index, dock->GetSessionName() + " (" +
 					QString::fromUtf8(obs_module_text("StoppingProduction")) + ")");
 
 	auto timer = new QTimer(sessionTabs);
 	timer->setInterval(100);
-	QObject::connect(timer, &QTimer::timeout, sessionTabs, [timer, dock] {
+	const qint64 closeStartedAt = QDateTime::currentMSecsSinceEpoch();
+	QObject::connect(timer, &QTimer::timeout, sessionTabs, [timer, dock, closeStartedAt, timeoutLogged = false]() mutable {
 		if (dock->HasActiveOutputs()) {
+			if (!timeoutLogged && QDateTime::currentMSecsSinceEpoch() - closeStartedAt >= 30000) {
+				timeoutLogged = true;
+				const int currentIndex = sessionTabs ? sessionTabs->indexOf(dock) : -1;
+				if (currentIndex >= 0) {
+					sessionTabs->setTabText(currentIndex, dock->GetSessionName() +
+						QStringLiteral(" (stop timed out; still active)"));
+				}
+				multi_output_log(LOG_ERROR,
+						 "[Multi-Output Canvas] Session %s is still active 30 seconds after close was requested; keeping it alive and retrying rather than releasing resources",
+						 dock->GetSessionId().toUtf8().constData());
+			}
 			return;
 		}
 		timer->stop();
@@ -858,6 +872,8 @@ static void close_session_tab(int index)
 				return;
 			}
 			timer->deleteLater();
+			multi_output_log(LOG_INFO, "[Multi-Output Canvas] All outputs stopped; releasing production session %s",
+					 dock->GetSessionId().toUtf8().constData());
 			remove_session_tab(dock);
 		}, Qt::QueuedConnection);
 	});
@@ -1927,6 +1943,8 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	}
 
 	obs_frontend_add_save_callback(save_load, this);
+	multi_output_log(LOG_INFO, "[Multi-Output Canvas] Created production session id=%s name='%s' canvas=%ux%u",
+			 sessionId.toUtf8().constData(), sessionName.toUtf8().constData(), canvas_width, canvas_height);
 }
 
 CanvasDock::~CanvasDock()
@@ -6211,7 +6229,7 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 			}
 			obs_data_set_int(settings, "bitrate", bitrate);
 			const QString encoderName =
-				QStringLiteral("multi_output_audio_%1_%2").arg(sessionId).arg(track);
+				QStringLiteral("multi_output_audio_%1_%2").arg(sessionId, QString::number(track));
 			const QByteArray encoderNameUtf8 = encoderName.toUtf8();
 			encoder = obs_audio_encoder_create("ffmpeg_aac", encoderNameUtf8.constData(), settings,
 							   track, nullptr);
@@ -8296,6 +8314,8 @@ void CanvasDock::FinishLoading()
 
 void CanvasDock::OnRecordStart()
 {
+	multi_output_log(LOG_INFO, "[Multi-Output Canvas] Recording started for session %s",
+			 sessionId.toUtf8().constData());
 	recordButton->setChecked(true);
 	recordButton->setIcon(recordActiveIcon);
 	recordButton->setText("00:00");
@@ -8324,6 +8344,9 @@ void CanvasDock::TryRemux(QString path)
 
 void CanvasDock::OnRecordStop(int code, QString last_error)
 {
+	multi_output_log(code == OBS_OUTPUT_SUCCESS ? LOG_INFO : LOG_ERROR,
+			 "[Multi-Output Canvas] Recording stopped for session %s with code=%d error='%s'",
+			 sessionId.toUtf8().constData(), code, last_error.toUtf8().constData());
 	recordButton->setChecked(false);
 	recordButton->setIcon(recordInactiveIcon);
 	recordButton->setText("");
