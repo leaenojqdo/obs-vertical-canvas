@@ -3378,18 +3378,12 @@ OBSEventFilter *CanvasDock::BuildEventFilter()
 
 bool CanvasDock::GetSourceRelativeXY(int mouseX, int mouseY, int &relX, int &relY)
 {
-	float pixelRatio = (float)devicePixelRatioF();
-
-	int mouseXscaled = (int)roundf((float)mouseX * pixelRatio);
-	int mouseYscaled = (int)roundf((float)mouseY * pixelRatio);
-
 	const float pixelRatio = float(preview->devicePixelRatioF());
+	const int mouseXscaled = int(std::round(float(mouseX) * pixelRatio));
+	const int mouseYscaled = int(std::round(float(mouseY) * pixelRatio));
 	const QSize size = GetPixelSize(preview);
 	const uint32_t sourceCX = std::max<uint32_t>(1, canvas_width);
 	const uint32_t sourceCY = std::max<uint32_t>(1, canvas_height);
-
-	mouseX = int(std::round(float(mouseX) * pixelRatio));
-	mouseY = int(std::round(float(mouseY) * pixelRatio));
 
 	int x, y;
 	float scale;
