@@ -1,5 +1,6 @@
 #include "vertical-canvas.hpp"
 
+#include <algorithm>
 #include <list>
 
 #include "version.h"
