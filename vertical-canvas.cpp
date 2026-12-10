@@ -76,6 +76,7 @@ inline std::list<CanvasDock *> canvas_docks;
 struct SessionAudioMixerContext {
 	uint32_t mixerMask;
 	size_t routedSources = 0;
+	size_t mismatchedSources = 0;
 	std::unordered_set<obs_scene_t *> visitedScenes;
 };
 
@@ -97,8 +98,21 @@ static bool apply_session_audio_mixers_to_scene(obs_scene_t *scene, obs_sceneite
 	}
 
 	if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
+		const uint32_t previousMask = obs_source_get_audio_mixers(source);
 		obs_source_set_audio_mixers(source, context->mixerMask);
+		const uint32_t appliedMask = obs_source_get_audio_mixers(source);
 		context->routedSources++;
+		if (appliedMask != context->mixerMask) {
+			context->mismatchedSources++;
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] Audio routing verification failed: session source '%s' (%s), previous mask=0x%02x expected=0x%02x actual=0x%02x",
+					 obs_source_get_name(source), obs_source_get_id(source), previousMask,
+					 context->mixerMask, appliedMask);
+		} else {
+			multi_output_log(LOG_DEBUG,
+					 "[Multi-Output Canvas] Audio route verified: source '%s' (%s), mask 0x%02x -> 0x%02x",
+					 obs_source_get_name(source), obs_source_get_id(source), previousMask, appliedMask);
+		}
 	}
 
 	obs_scene_t *nestedScene = nullptr;
@@ -4094,7 +4108,7 @@ bool CanvasDock::HandleMouseReleaseEvent(QMouseEvent *event)
 
 float CanvasDock::GetDevicePixelRatio()
 {
-	return 1.0f;
+	return preview ? float(preview->devicePixelRatioF()) : 1.0f;
 }
 
 bool CanvasDock::HandleMouseLeaveEvent(QMouseEvent *event)
@@ -4377,33 +4391,29 @@ OBSSceneItem CanvasDock::GetItemAtPos(const vec2 &pos, bool selectBelow)
 
 vec2 CanvasDock::GetMouseEventPos(QMouseEvent *event)
 {
+	// DrawPreview() receives the OBS display's physical-pixel dimensions and
+	// renders the session canvas_width/canvas_height. Mouse events, however,
+	// arrive in Qt logical pixels. Use the same canvas geometry as DrawPreview
+	// and convert the event coordinates to physical pixels before hit testing.
+	const float pixelRatio = GetDevicePixelRatio();
+	const QSize pixelSize = GetPixelSize(preview);
+	const uint32_t sourceCX = std::max<uint32_t>(1, canvas_width);
+	const uint32_t sourceCY = std::max<uint32_t>(1, canvas_height);
 
-	auto s = obs_weak_source_get_source(source);
-	uint32_t sourceCX = obs_source_get_width(s);
-	if (sourceCX <= 0) {
-		sourceCX = 1;
-	}
-	uint32_t sourceCY = obs_source_get_height(s);
-	if (sourceCY <= 0) {
-		sourceCY = 1;
-	}
-	obs_source_release(s);
+	int x = 0;
+	int y = 0;
+	float scale = 1.0f;
+	GetScaleAndCenterPos(sourceCX, sourceCY, pixelSize.width(), pixelSize.height(), x, y, scale);
 
-	int x, y;
-	float scale;
-
-	auto size = preview->size();
-
-	GetScaleAndCenterPos(sourceCX, sourceCY, size.width(), size.height(), x, y, scale);
-	//auto newCX = scale * float(sourceCX);
-	//auto newCY = scale * float(sourceCY);
-	float pixelRatio = GetDevicePixelRatio();
-
-	QPoint qtPos = event->pos();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+	const QPointF qtPos = event->position();
+#else
+	const QPointF qtPos = event->localPos();
+#endif
 
 	vec2 pos;
-	vec2_set(&pos, ((float)qtPos.x() - (float)x / pixelRatio) / scale, ((float)qtPos.y() - (float)y / pixelRatio) / scale);
-
+	vec2_set(&pos, (float(qtPos.x()) * pixelRatio - float(x)) / scale,
+		 (float(qtPos.y()) * pixelRatio - float(y)) / scale);
 	return pos;
 }
 
@@ -7951,10 +7961,10 @@ void CanvasDock::ApplySessionAudioMixers()
 	SessionAudioMixerContext context = {};
 	context.mixerMask = 1u << audioMixerIndex;
 	obs_canvas_enum_scenes(canvas, apply_session_audio_mixers_to_canvas, &context);
-	multi_output_log(LOG_DEBUG,
-			 "[Multi-Output Canvas] Routed %zu audio source references across %zu scenes to mixer %d for session %s",
-			 context.routedSources, context.visitedScenes.size(), audioMixerIndex + 1,
-			 sessionId.toUtf8().constData());
+	multi_output_log(context.mismatchedSources ? LOG_ERROR : LOG_INFO,
+			 "[Multi-Output Canvas] Audio routing audit: %zu source references across %zu scenes; %zu mask mismatches; mixer %d (mask 0x%02x); session %s",
+			 context.routedSources, context.visitedScenes.size(), context.mismatchedSources,
+			 audioMixerIndex + 1, context.mixerMask, sessionId.toUtf8().constData());
 }
 
 void CanvasDock::SetSessionVisible(bool visible)
