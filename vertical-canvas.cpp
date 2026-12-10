@@ -1030,7 +1030,11 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		first_time = true;
 	}
 	sessionId = QString::fromUtf8(obs_data_get_string(settings, "session_id"));
-	if (QUuid::fromString(sessionId).isNull()) {
+	const bool duplicateSessionId =
+		!sessionId.isEmpty() &&
+		std::any_of(canvas_docks.begin(), canvas_docks.end(),
+			    [this](const CanvasDock *dock) { return dock && dock->GetSessionId() == sessionId; });
+	if (QUuid::fromString(sessionId).isNull() || duplicateSessionId) {
 		sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
 	}
 	canvasName = QStringLiteral("Multi Output Canvas %1").arg(sessionId);
