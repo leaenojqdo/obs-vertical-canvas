@@ -92,6 +92,7 @@ class CanvasDock : public QFrame {
 private:
 	QPointer<QAction> action;
 	QString sessionId;
+	QString sessionName;
 	QString canvasName;
 	QString newer_version_available;
 	QVBoxLayout *mainLayout;
@@ -455,6 +456,7 @@ public:
 	QString GetDockId() const { return QStringLiteral("MultiOutputCanvasDock_%1").arg(sessionId); }
 	QString GetAuxDockId(const QString &name) const { return QStringLiteral("MultiOutputCanvasDock%1_%2").arg(name, sessionId); }
 	QString GetSessionId() const { return sessionId; }
+	QString GetSessionName() const { return sessionName; }
 	QString GetCanvasName() const { return canvasName; }
 	QString GetCompositeCanvasName() const { return QStringLiteral("MultiOutputComposite_%1").arg(sessionId); }
 	QString GetHotkeyId(const QString &name) const { return QStringLiteral("MultiOutputCanvas_%1_%2").arg(sessionId, name); }
