@@ -22,5 +22,7 @@ The fork adds the `aitum_multi_output_*` procedures. Each takes the persisted `s
 
 - The legacy procedures are intentionally retained; their width/height selection behavior has not changed.
 - The new API is unambiguous for session lookup, but it does not yet make the current UI a tabbed manager or prove concurrent outputs are safe.
-- OBS pointers returned through procedure calls follow the same ownership/lifetime conventions as the corresponding legacy procedures. Callers must follow OBS reference-counting rules and must not retain pointers after the owning session is closed.
+- Pointer ownership is specific to each procedure: `get_video` returns a borrowed video pointer tied to the session canvas; `get_stream_settings` returns a newly created `obs_data_array_t` that the caller must release; `get_stream_output` returns an output reference that the caller must release. The `set_stream_settings` input array is read synchronously and remains caller-owned.
+- A missing or invalid session ID currently leaves output fields unset; callers should validate the session ID and treat a missing output pointer as failure.
+- Callers must not retain session-owned pointers after the owning session is closed or its canvas is reset.
 - The session UUID is persistent across restarts. If a duplicated UUID is found while loading multiple dock configurations, the later in-memory instance receives a fresh UUID, which is persisted on the next settings save.
