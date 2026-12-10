@@ -6304,6 +6304,15 @@ void CanvasDock::StartRecord()
 	}
 
 	const bool started_video = StartVideo();
+	if (!audioRoutingValid) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Refusing to start recording for session %s: its audio sources are not isolated from global OBS sources",
+				 sessionId.toUtf8().constData());
+		if (started_video) {
+			DestroyVideo();
+		}
+		return;
+	}
 
 	auto old_enc = obs_output_get_video_encoder(recordOutput);
 	auto new_enc = GetRecordVideoEncoder();
@@ -6742,6 +6751,15 @@ void CanvasDock::StartReplayBuffer()
 	SetRecordAudioEncoders(replayOutput);
 
 	bool started_video = StartVideo();
+	if (!audioRoutingValid) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Refusing to start replay buffer for session %s: its audio sources are not isolated from global OBS sources",
+				 sessionId.toUtf8().constData());
+		if (started_video) {
+			DestroyVideo();
+		}
+		return;
+	}
 
 	bool enc_set = false;
 	if (recordOutput) {
@@ -7266,6 +7284,15 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 		return;
 	}
 	const bool started_video = StartVideo();
+	if (!audioRoutingValid) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Refusing to start stream '%s' in session %s: its audio sources are not isolated from global OBS sources",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		if (started_video) {
+			DestroyVideo();
+		}
+		return;
+	}
 	if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
 		multi_output_log(LOG_INFO, "[Multi-Output Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
 		auto venc_name = obs_data_get_string(it->settings, "video_encoder");
@@ -7664,6 +7691,15 @@ void CanvasDock::StartStream()
 	obs_encoder_t *video_encoder = nullptr;
 	obs_encoder_t *audio_encoder = nullptr;
 	const bool started_video = StartVideo();
+	if (!audioRoutingValid) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Refusing to start streams in session %s: its audio sources are not isolated from global OBS sources",
+				 sessionId.toUtf8().constData());
+		if (started_video) {
+			DestroyVideo();
+		}
+		return;
+	}
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
 		if (!it->enabled) {
 			continue;
@@ -8158,9 +8194,10 @@ void CanvasDock::StopOutputs()
 void CanvasDock::SetAudioMixerIndex(int index)
 {
 	audioMixerIndex = index;
-	if (audioMixerIndex < 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
+	if (audioMixerIndex <= 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
+		audioRoutingValid = false;
 		multi_output_log(LOG_ERROR,
-				 "[Multi-Output Canvas] No dedicated audio mixer is available for session %s; session audio output is disabled",
+				 "[Multi-Output Canvas] No dedicated production mixer is available for session %s; mixer 0 is reserved for main OBS audio",
 				 sessionId.toUtf8().constData());
 		return;
 	}
