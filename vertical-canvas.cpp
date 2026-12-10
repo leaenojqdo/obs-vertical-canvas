@@ -199,12 +199,14 @@ void frontend_event(obs_frontend_event event, void *private_data)
 		// The scene collection is now loaded and its canvases are available.
 		// Ignore tab changes during module post-load until this point.
 		frontendLoaded = true;
+		// Show the manager before enabling the active preview so Qt has created
+		// the OBS display widget for the selected session.
+		if (!canvas_docks.empty()) {
+			canvas_docks.front()->FinishLoading();
+		}
 		auto activeDock = sessionTabs ? qobject_cast<CanvasDock *>(sessionTabs->currentWidget()) : nullptr;
 		for (const auto &it : canvas_docks) {
 			it->SetSessionVisible(it == activeDock);
-		}
-		if (!canvas_docks.empty()) {
-			canvas_docks.front()->FinishLoading();
 		}
 		if (!canvas_docks.empty()) {
 			auto cd = canvas_docks.front();
