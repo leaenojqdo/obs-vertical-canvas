@@ -5438,7 +5438,31 @@ void CanvasDock::LoadSourceTypeMenu(QMenu *menu, const char *type)
 
 void CanvasDock::AddSourceToScene(obs_source_t *s)
 {
-	obs_scene_add(scene, s);
+	if (!s || !scene) {
+		return;
+	}
+
+	const QString sourceName = QString::fromUtf8(obs_source_get_name(s));
+	const QString privateName =
+		QStringLiteral("%1 [%2]").arg(sourceName, sessionId.left(8));
+	const QByteArray privateNameUtf8 = privateName.toUtf8();
+	obs_source_t *duplicate = obs_source_duplicate(s, privateNameUtf8.constData(), true);
+	if (!duplicate) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Could not duplicate source '%s' for session %s",
+				 sourceName.toUtf8().constData(), sessionId.toUtf8().constData());
+		return;
+	}
+	if (duplicate == s) {
+		multi_output_log(LOG_WARNING,
+				 "[Multi-Output Canvas] Refused to add source '%s' to session %s because OBS marks it as non-duplicable; adding it would share mutable state with other scenes",
+				 sourceName.toUtf8().constData(), sessionId.toUtf8().constData());
+		obs_source_release(duplicate);
+		return;
+	}
+
+	obs_scene_add(scene, duplicate);
+	obs_source_release(duplicate);
 }
 
 void CanvasDock::AddSourceTypeToMenu(QMenu *popup, const char *source_type, const char *name)
@@ -5531,20 +5555,26 @@ void CanvasDock::AddSourceFromAction()
 	if (id && *id && strlen(id)) {
 		const char *v_id = obs_get_latest_input_type_id(id);
 		QString placeHolderText = QString::fromUtf8(obs_source_get_display_name(v_id));
-		QString text = placeHolderText;
-		int i = 2;
+		const QString privateSuffix = sessionId.left(8) + "-" +
+					      QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+		QString text = QStringLiteral("%1 [%2]").arg(placeHolderText, privateSuffix);
 		OBSSourceAutoRelease s = nullptr;
 		obs_source_t *created_source = nullptr;
 		if (obs_get_source_output_flags(id) & OBS_SOURCE_REQUIRES_CANVAS) {
 			while ((s = obs_canvas_get_source_by_name(canvas, text.toUtf8().constData()))) {
-				text = QString("%1 %2").arg(placeHolderText).arg(i++);
+				text = QStringLiteral("%1 [%2-%3]").arg(placeHolderText, sessionId.left(8),
+								 QUuid::createUuid().toString(QUuid::WithoutBraces).left(8));
 			}
 			created_source = obs_scene_get_source(obs_canvas_scene_create(canvas, text.toUtf8().constData()));
 		} else {
-			while ((s = obs_get_source_by_name(text.toUtf8().constData()))) {
-				text = QString("%1 %2").arg(placeHolderText).arg(i++);
-			}
-			created_source = obs_source_create(v_id, text.toUtf8().constData(), nullptr, nullptr);
+			// Session-created inputs stay private to this production instead
+			// of appearing in or modifying OBS's main global source collection.
+			created_source = obs_source_create_private(v_id, text.toUtf8().constData(), nullptr);
+		}
+		if (!created_source) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to create source '%s' for session %s",
+					 text.toUtf8().constData(), sessionId.toUtf8().constData());
+			return;
 		}
 		obs_scene_add(scene, created_source);
 		if (obs_source_configurable(created_source)) {
