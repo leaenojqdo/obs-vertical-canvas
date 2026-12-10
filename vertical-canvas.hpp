@@ -455,6 +455,7 @@ public:
 	QString GetAuxDockId(const QString &name) const { return QStringLiteral("MultiOutputCanvasDock%1_%2").arg(name, sessionId); }
 	QString GetSessionId() const { return sessionId; }
 	QString GetCanvasName() const { return canvasName; }
+	QString GetCompositeCanvasName() const { return QStringLiteral("MultiOutputComposite_%1").arg(sessionId); }
 	QString GetHotkeyId(const QString &name) const { return QStringLiteral("MultiOutputCanvas_%1_%2").arg(sessionId, name); }
 
 	void ClearScenes();
