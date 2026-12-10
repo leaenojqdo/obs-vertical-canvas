@@ -60,6 +60,7 @@ if(OS_WINDOWS)
 endif()
 
 target_sources(${PROJECT_NAME} PRIVATE
+	diagnostic-log.cpp
 	vertical-canvas.cpp
 	scenes-dock.cpp
 	sources-dock.cpp
@@ -74,6 +75,7 @@ target_sources(${PROJECT_NAME} PRIVATE
 	file-updater.c
 	multi-canvas-source.c
 	resources.qrc
+	diagnostic-log.hpp
 	vertical-canvas.hpp
 	scenes-dock.hpp
 	sources-dock.hpp
