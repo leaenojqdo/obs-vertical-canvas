@@ -909,6 +909,12 @@ void obs_module_post_load(void)
 	sessionTabs->setMovable(true);
 	sessionTabs->setTabsClosable(true);
 	QObject::connect(sessionTabs, &QTabWidget::tabCloseRequested, sessionTabs, close_session_tab);
+	QObject::connect(sessionTabs, &QTabWidget::currentChanged, sessionTabs, [](int index) {
+		auto activeDock = index >= 0 ? qobject_cast<CanvasDock *>(sessionTabs->widget(index)) : nullptr;
+		for (const auto &dock : canvas_docks) {
+			dock->SetSessionVisible(dock == activeDock);
+		}
+	});
 
 	const auto count = obs_data_array_count(canvas);
 	if (!count) {
@@ -1400,7 +1406,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	};
 	preview->show();
 	connect(preview, &OBSQTDisplay::DisplayCreated, addDrawCallback);
-	obs_display_set_enabled(preview->GetDisplay(), !preview_disabled);
+	obs_display_set_enabled(preview->GetDisplay(), false);
 
 	auto addNudge = [this](const QKeySequence &seq, MoveDir direction, int distance) {
 		QAction *nudge = new QAction(preview);
@@ -1451,7 +1457,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		new QPushButton(QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.PreviewConextMenu.Enable")));
 	connect(enablePreviewButton, &QPushButton::clicked, [this] {
 		preview_disabled = false;
-		obs_display_set_enabled(preview->GetDisplay(), true);
+		obs_display_set_enabled(preview->GetDisplay(), sessionVisible && !closingForRemoval);
 		preview->setVisible(true);
 		previewDisabledWidget->setVisible(false);
 	});
@@ -3805,7 +3811,7 @@ bool CanvasDock::HandleMouseReleaseEvent(QMouseEvent *event)
 		QAction *a =
 			popup.addAction(QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Preview.Disable")), [this] {
 				preview_disabled = !preview_disabled;
-				obs_display_set_enabled(preview->GetDisplay(), !preview_disabled);
+				obs_display_set_enabled(preview->GetDisplay(), sessionVisible && !preview_disabled && !closingForRemoval);
 				preview->setVisible(!preview_disabled);
 				previewDisabledWidget->setVisible(preview_disabled);
 			});
@@ -7564,12 +7570,19 @@ void CanvasDock::StopOutputs()
 	}
 }
 
+void CanvasDock::SetSessionVisible(bool visible)
+{
+	sessionVisible = visible && !closingForRemoval;
+	obs_display_set_enabled(preview->GetDisplay(), sessionVisible && !preview_disabled);
+}
+
 void CanvasDock::RequestStopForClose()
 {
 	if (closingForRemoval) {
 		return;
 	}
 	closingForRemoval = true;
+	SetSessionVisible(false);
 	if (statusLabel) {
 		statusLabel->setText(QString::fromUtf8(obs_module_text("StoppingProduction")));
 	}
@@ -8604,7 +8617,7 @@ bool CanvasDock::show_preview_hotkey(void *data, obs_hotkey_pair_id id, obs_hotk
 		return false;
 	}
 	d->preview_disabled = false;
-	obs_display_set_enabled(d->preview->GetDisplay(), true);
+	obs_display_set_enabled(d->preview->GetDisplay(), d->sessionVisible && !d->closingForRemoval);
 	d->preview->setVisible(true);
 	d->previewDisabledWidget->setVisible(false);
 
