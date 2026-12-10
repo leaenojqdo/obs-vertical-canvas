@@ -863,7 +863,7 @@ static void close_session_tab(int index)
 	timer->start();
 }
 
-static CanvasDock *add_session_tab(obs_data_t *settings = nullptr)
+static CanvasDock *add_session_tab(obs_data_t *settings = nullptr, bool activate = true)
 {
 	if (!sessionTabs) {
 		return nullptr;
@@ -871,7 +871,9 @@ static CanvasDock *add_session_tab(obs_data_t *settings = nullptr)
 	auto dock = new CanvasDock(settings, sessionTabs);
 	canvas_docks.push_back(dock);
 	const int index = sessionTabs->addTab(dock, dock->GetSessionName());
-	sessionTabs->setCurrentIndex(index);
+	if (activate) {
+		sessionTabs->setCurrentIndex(index);
+	}
 	return dock;
 }
 
@@ -960,7 +962,10 @@ void obs_module_post_load(void)
 	} else {
 		for (size_t i = 0; i < count; i++) {
 			const auto item = obs_data_array_item(canvas, i);
-			add_session_tab(item);
+			// Restore all tabs without activating each one in turn. The first
+			// tab becomes current automatically; activating every restored tab
+			// would repeatedly start and tear down its preview during startup.
+			add_session_tab(item, false);
 			obs_data_release(item);
 		}
 	}
