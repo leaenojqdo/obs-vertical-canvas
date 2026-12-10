@@ -1,4 +1,5 @@
 #include "config-dialog.hpp"
+#include "diagnostic-log.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -1266,7 +1267,7 @@ void OBSBasicSettings::SaveSettings()
 			obs_output_stop(canvasDock->replayOutput);
 		}
 
-		blog(LOG_INFO, "[Vertical Canvas] resolution changed from %dx%d to %dx%d", canvasDock->canvas_width,
+		multi_output_log(LOG_INFO, "[Vertical Canvas] resolution changed from %dx%d to %dx%d", canvasDock->canvas_width,
 		     canvasDock->canvas_height, width, height);
 
 		canvasDock->canvas_width = width;
