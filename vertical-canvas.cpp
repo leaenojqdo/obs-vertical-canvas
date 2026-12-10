@@ -5,6 +5,8 @@
 
 #include "version.h"
 
+#define MULTI_OUTPUT_CANVAS_DISABLE_UPSTREAM_UPDATE_CHECK 1
+
 #include <obs-frontend-api.h>
 #include <obs-module.h>
 #include <QDesktopServices>
