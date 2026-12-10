@@ -1349,7 +1349,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		ss.stream_server = obs_data_get_string(settings, "stream_server");
 		ss.stream_key = obs_data_get_string(settings, "stream_key");
 		bool whip = strstr(ss.stream_server.c_str(), "whip") != nullptr;
-		ss.service = obs_service_create(whip ? "whip_custom" : "rtmp_custom", "vertical_canvas_stream_service_0", nullptr,
+		const std::string serviceName =
+			"multi_output_stream_service_" + sessionId.left(8).toStdString() + "_0";
+		ss.service = obs_service_create(whip ? "whip_custom" : "rtmp_custom", serviceName.c_str(), nullptr,
 						nullptr);
 		streamOutputs.push_back(ss);
 	}
@@ -9393,8 +9395,8 @@ bool CanvasDock::LoadStreamOutputs(obs_data_array_t *outputs)
 		if (ss.enabled) {
 			enabled_count++;
 		}
-		std::string service_name = "vertical_canvas_stream_service_";
-		service_name += std::to_string(i);
+		std::string service_name =
+			"multi_output_stream_service_" + sessionId.left(8).toStdString() + "_" + std::to_string(i);
 		bool whip = strstr(ss.stream_server.c_str(), "whip") != nullptr;
 		ss.service = obs_service_create(whip ? "whip_custom" : "rtmp_custom", service_name.c_str(), nullptr, nullptr);
 		ss.settings = item;
