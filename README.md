@@ -6,11 +6,11 @@ An experimental community fork of [Aitum Vertical Canvas](https://github.com/Ait
 
 - One OBS dock with production tabs.
 - Independent canvas, scene composition, output settings, and lifecycle per production.
-- Recording, streaming, and virtual-camera workflows per session.
+- Per-session recording and streaming; virtual-camera support is deferred until OBS offers an isolated output path.
 - Explicit source sharing and safe asynchronous session teardown.
 - Linux-first development and testing.
 
-This fork is experimental. The initial single-dock production tab manager and asynchronous close path are now implemented. True per-session audio isolation, source-sharing policy, and full concurrent-output stress testing are still under development.
+This fork is experimental. The single-dock production tab manager, asynchronous close path, private session sources, diagnostic logging, and isolated package identity are implemented at code level. Linux CI builds against OBS Studio 32.2.0. Independent audio buses, virtual-camera outputs, and full concurrent-output runtime testing remain unfinished.
 
 ## Build
 
