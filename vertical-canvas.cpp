@@ -1685,7 +1685,10 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	virtualCamButton->setCheckable(true);
 	virtualCamButton->setChecked(false);
 	virtualCamButton->setStyleSheet(QString::fromUtf8("QPushButton:checked{background: rgb(192,128,0);}"));
-	virtualCamButton->setToolTip(QString::fromUtf8(obs_module_text("VirtualCameraVertical")));
+	virtualCamButton->setToolTip(
+		QString::fromUtf8(obs_module_text("VirtualCameraVertical")) +
+		QStringLiteral("\nPer-session virtual camera is disabled until OBS provides an isolated output."));
+	virtualCamButton->setEnabled(false);
 	connect(virtualCamButton, SIGNAL(clicked()), this, SLOT(VirtualCamButtonClicked()));
 	buttonRow->addWidget(virtualCamButton);
 
@@ -5641,11 +5644,9 @@ void CanvasDock::OnVirtualCamStop()
 
 void CanvasDock::VirtualCamButtonClicked()
 {
-	if (obs_output_active(virtualCamOutput)) {
-		StopVirtualCam();
-	} else {
-		StartVirtualCam();
-	}
+	virtualCamButton->setChecked(false);
+	multi_output_log(LOG_WARNING,
+			 "[Multi-Output Canvas] Virtual camera is disabled: OBS exposes a frontend-global output, not an isolated output per production");
 }
 
 void CanvasDock::StartVirtualCam()
@@ -5653,6 +5654,14 @@ void CanvasDock::StartVirtualCam()
 	if (closingForRemoval) {
 		return;
 	}
+	virtualCamButton->setChecked(false);
+	multi_output_log(LOG_WARNING,
+			 "[Multi-Output Canvas] Refused virtual-camera start for session %s: the OBS frontend output is global",
+			 sessionId.toUtf8().constData());
+	return;
+
+	// Retained legacy implementation below for reference until an isolated
+	// virtual-camera output can be created and owned by this session.
 	CheckReplayBuffer(true);
 	const auto output = obs_frontend_get_virtualcam_output();
 	if (obs_output_active(output)) {
@@ -5762,6 +5771,12 @@ void CanvasDock::StartVirtualCam()
 
 void CanvasDock::StopVirtualCam()
 {
+	if (!virtualCamOutput) {
+		if (virtualCamButton) {
+			virtualCamButton->setChecked(false);
+		}
+		return;
+	}
 	if (!obs_output_active(virtualCamOutput)) {
 		virtualCamButton->setChecked(false);
 		return;
@@ -6129,117 +6144,105 @@ void CanvasDock::replay_saved(void *data, calldata_t *calldata)
 
 void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 {
-	size_t idx = 0;
-	if (record_advanced_settings) {
-		for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-			if ((record_audio_tracks & (1ll << i)) == 0) {
-				continue;
-			}
-			obs_encoder_t *aet = obs_output_get_audio_encoder(replayOutput, idx);
-			if (!aet && recordOutput) {
-				aet = obs_output_get_audio_encoder(recordOutput, idx);
-			}
-			if (aet && strcmp(obs_encoder_get_id(aet), "ffmpeg_aac") != 0) {
-				aet = nullptr;
-			}
-			if (!aet) {
-				std::string name = "vertical";
-				name += std::to_string(idx);
-				aet = obs_audio_encoder_create("ffmpeg_aac", name.c_str(), nullptr, i, nullptr);
-				obs_encoder_set_audio(aet, obs_get_audio());
-			}
-			obs_output_set_audio_encoder(output, aet, idx);
-			idx++;
-		}
-	} else {
-		bool r = false;
-		obs_output_t *main_output = obs_frontend_get_replay_buffer_output();
-		if (!main_output) {
-			r = true;
-			main_output = obs_frontend_get_recording_output();
-		}
-		size_t mixers = obs_output_get_mixers(main_output);
-		if (!mixers) {
-			obs_output_t *record_output = obs_frontend_get_recording_output();
-			if (record_output) {
-				mixers = obs_output_get_mixers(record_output);
-				obs_output_release(record_output);
-			}
-			if (!mixers) {
-				config_t *config = obs_frontend_get_profile_config();
-				const char *mode = config_get_string(config, "Output", "Mode");
-				if (astrcmpi(mode, "Advanced") == 0) {
-					const char *recType = config_get_string(config, "AdvOut", "RecType");
-					if (astrcmpi(recType, "FFmpeg") == 0) {
-						mixers = config_get_int(config, "AdvOut", "FFAudioMixes");
-					} else {
-						mixers = config_get_int(config, "AdvOut", "RecTracks");
-					}
-
-				} else {
-					const char *quality = config_get_string(config, "SimpleOutput", "RecQuality");
-					if (strcmp(quality, "Stream") == 0) {
-						mixers = 1;
-					} else {
-						mixers = config_get_int(config, "SimpleOutput", "RecTracks");
-					}
-				}
-				if (!mixers) {
-					mixers = 1;
-				}
-			}
-		}
-		for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-			if ((mixers & (1ll << i)) == 0) {
-				continue;
-			}
-			obs_encoder_t *aef = obs_output_get_audio_encoder(main_output, idx);
-			if (!aef && idx == 0) {
-				if (r) {
-					obs_frontend_recording_start();
-					obs_frontend_recording_stop();
-				} else {
-					obs_frontend_replay_buffer_start();
-					obs_frontend_replay_buffer_stop();
-				}
-				aef = obs_output_get_audio_encoder(main_output, idx);
-			}
-			if (aef) {
-				obs_encoder_t *aet = obs_output_get_audio_encoder(replayOutput, idx);
-				if (!aet && recordOutput) {
-					aet = obs_output_get_audio_encoder(recordOutput, idx);
-				}
-				if (aet && strcmp(obs_encoder_get_id(aef), obs_encoder_get_id(aet)) != 0) {
-					aet = nullptr;
-				}
-				if (!aet) {
-					std::string name = obs_encoder_get_name(aef);
-					name += "_vertical";
-					aet = obs_audio_encoder_create(obs_encoder_get_id(aef), name.c_str(), nullptr, i, nullptr);
-					obs_encoder_set_audio(aet, obs_get_audio());
-				} else {
-					aet = obs_encoder_get_ref(aet);
-				}
-				auto s = obs_encoder_get_settings(aef);
-				obs_encoder_update(aet, s);
-				obs_data_release(s);
-				auto old_enc = obs_output_get_audio_encoder(output, idx);
-				if (old_enc != aet) {
-					obs_output_set_audio_encoder(output, aet, idx);
-					obs_encoder_release(old_enc);
-				} else {
-					obs_encoder_release(aet);
-				}
-				idx++;
-			}
-		}
-		obs_output_release(main_output);
+	if (!output) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Cannot configure audio encoders for session %s: output is null",
+				 sessionId.toUtf8().constData());
+		return;
 	}
+
+	config_t *config = obs_frontend_get_profile_config();
+	const char *mode = config_get_string(config, "Output", "Mode");
+	uint64_t mixers = record_audio_tracks;
+
+	if (!record_advanced_settings) {
+		if (mode && astrcmpi(mode, "Advanced") == 0) {
+			const char *recordType = config_get_string(config, "AdvOut", "RecType");
+			mixers = astrcmpi(recordType, "FFmpeg") == 0
+					 ? config_get_uint(config, "AdvOut", "FFAudioMixes")
+					 : config_get_uint(config, "AdvOut", "RecTracks");
+		} else {
+			const char *quality = config_get_string(config, "SimpleOutput", "RecQuality");
+			mixers = quality && strcmp(quality, "Stream") == 0
+					 ? 1
+					 : config_get_uint(config, "SimpleOutput", "RecTracks");
+		}
+		if (!mixers) {
+			mixers = 1;
+		}
+	}
+
+	// Never start/stop OBS's frontend recording or replay outputs to discover
+	// their encoders. Each production gets its own encoder objects. The audio
+	// input is still OBS's global program mix; isolated per-session audio buses
+	// require a separate audio-routing design and are not claimed yet.
+	for (size_t track = 0; track < MAX_AUDIO_MIXES; track++) {
+		if ((mixers & (1ull << track)) == 0) {
+			continue;
+		}
+
+		obs_encoder_t *encoder = nullptr;
+		if (replayOutput) {
+			encoder = obs_output_get_audio_encoder(replayOutput, idx);
+		}
+		if (!encoder && recordOutput && recordOutput != output) {
+			encoder = obs_output_get_audio_encoder(recordOutput, idx);
+		}
+
+		if (encoder && strcmp(obs_encoder_get_id(encoder), "ffmpeg_aac") != 0) {
+			obs_encoder_release(encoder);
+			encoder = nullptr;
+		}
+
+		if (!encoder) {
+			obs_data_t *settings = obs_data_create();
+			int bitrate = 160;
+			if (mode && astrcmpi(mode, "Advanced") == 0) {
+				static const char *trackBitrateKeys[] = {
+					"Track1Bitrate", "Track2Bitrate", "Track3Bitrate",
+					"Track4Bitrate", "Track5Bitrate", "Track6Bitrate",
+				};
+				bitrate = (int)config_get_uint(config, "AdvOut", trackBitrateKeys[track]);
+			} else {
+				bitrate = (int)config_get_uint(config, "SimpleOutput", "ABitrate");
+			}
+			if (bitrate <= 0) {
+				bitrate = 160;
+			}
+			obs_data_set_int(settings, "bitrate", bitrate);
+			const QString encoderName =
+				QStringLiteral("multi_output_audio_%1_%2").arg(sessionId).arg(track);
+			const QByteArray encoderNameUtf8 = encoderName.toUtf8();
+			encoder = obs_audio_encoder_create("ffmpeg_aac", encoderNameUtf8.constData(), settings,
+							   track, nullptr);
+			obs_data_release(settings);
+			if (encoder) {
+				obs_encoder_set_audio(encoder, obs_get_audio());
+			}
+		}
+
+		if (!encoder) {
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] Failed to create audio encoder for session %s, track %zu",
+					 sessionId.toUtf8().constData(), track + 1);
+			continue;
+		}
+
+		obs_encoder_t *oldEncoder = obs_output_get_audio_encoder(output, idx);
+		if (oldEncoder != encoder) {
+			obs_output_set_audio_encoder(output, encoder, idx);
+			if (oldEncoder) {
+				obs_encoder_release(oldEncoder);
+			}
+		} else {
+			obs_encoder_release(encoder);
+		}
+		idx++;
+	}
+
 	for (; idx < MAX_AUDIO_MIXES; idx++) {
 		obs_output_set_audio_encoder(output, nullptr, idx);
 	}
 }
-
 void CanvasDock::ShowNoReplayOutputError()
 {
 	config_t *config = obs_frontend_get_profile_config();
