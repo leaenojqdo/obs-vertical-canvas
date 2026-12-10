@@ -1,0 +1,93 @@
+name: Feature Linux Build # Includes packaged OBS startup smoke test
+run-name: Linux build for ${{ github.ref_name }} 🚧
+on:
+  push:
+    branches:
+      - 'feature/**'
+    paths-ignore:
+      - '**.md'
+concurrency:
+  group: feature-linux-build-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  linux-build:
+    name: Build Linux plugin 🐧
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Read build metadata
+        id: setup
+        run: |
+          read -r plugin_name plugin_version <<< "$(jq -r '. | {name, version} | join(" ")' buildspec.json)"
+          echo "pluginName=${plugin_name}" >> "$GITHUB_OUTPUT"
+          echo "pluginVersion=${plugin_version}" >> "$GITHUB_OUTPUT"
+
+      - name: Build plugin
+        uses: ./.github/actions/build-plugin
+        with:
+          target: x86_64
+          config: RelWithDebInfo
+
+      - name: Package plugin
+        uses: ./.github/actions/package-plugin
+        with:
+          target: x86_64
+          config: RelWithDebInfo
+          package: 'true'
+
+      - name: Smoke test OBS startup with packaged plugin
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y xvfb
+
+          deb_file="$(find release -maxdepth 1 -type f -name "${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-*-linux-gnu.deb" -print -quit)"
+          if [[ -z "$deb_file" ]]; then
+            echo "::error::Packaged Linux .deb not found"
+            exit 1
+          fi
+          sudo apt-get install -y "./$deb_file"
+
+          smoke_dir="$RUNNER_TEMP/obs-smoke"
+          runtime_dir="$RUNNER_TEMP/obs-runtime"
+          mkdir -p "$smoke_dir" "$runtime_dir"
+          chmod 700 "$runtime_dir"
+          cd "$smoke_dir"
+
+          set +e
+          timeout --signal=TERM --kill-after=5s 45s xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX +render -noreset" \
+            env XDG_RUNTIME_DIR="$runtime_dir" LIBGL_ALWAYS_SOFTWARE=1 obs --portable --verbose > obs.log 2>&1
+          status=$?
+          set -e
+
+          cat obs.log
+          if [[ "$status" -ne 0 && "$status" -ne 124 ]]; then
+            echo "::error::OBS exited unexpectedly with status $status"
+            exit "$status"
+          fi
+          if ! grep -Fq "[Multi-Output Canvas] Production manager dock initialized after frontend loading" obs.log; then
+            echo "::error::OBS did not complete the Multi-Output Canvas startup sequence"
+            exit 1
+          fi
+          if ! grep -Fq "[Multi-Output Canvas] Preview video ready for session" obs.log; then
+            echo "::error::The production canvas did not initialize its video mix"
+            exit 1
+          fi
+
+
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-linux-${{ github.sha }}
+          path: release/*
+          if-no-files-found: error

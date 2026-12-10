@@ -33,16 +33,16 @@
     },
     "platformConfig": {
         "macos": {
-            "bundleId": "tv.aitum.vertical"
+            "bundleId": "io.github.leaenojqdo.multioutputcanvas"
         }
     },
-    "name": "vertical-canvas",
-    "displayName": "Vertical",
-    "version": "1.6.9",
-    "author": "Aitum",
-    "website": "https://aitum.tv",
-    "email": "support@aitum.tv",
+    "name": "multi-output-canvas",
+    "displayName": "Multi-Output Canvas",
+    "version": "0.1.2",
+    "author": "Aitum community fork",
+    "website": "https://github.com/leaenojqdo/obs-vertical-canvas",
+    "email": "206735640+leaenojqdo@users.noreply.github.com",
     "uuids": {
-        "windowsApp": "9072EA15-785B-4BD9-8310-68CEECDA2117"
+        "windowsApp": "2A4464AE-6F27-4CE3-8817-AC43988E3C44"
     }
 }

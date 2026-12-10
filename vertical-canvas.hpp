@@ -91,10 +91,17 @@ class CanvasDock : public QFrame {
 
 private:
 	QPointer<QAction> action;
+	QString sessionId;
+	QString sessionName;
+	QString canvasName;
 	QString newer_version_available;
 	QVBoxLayout *mainLayout;
 	OBSQTDisplay *preview;
 	bool preview_disabled = false;
+	bool sessionVisible = false;
+	int audioMixerIndex = -1;
+	bool audioRoutingValid = true;
+	bool downstreamKeyerRegistered = false;
 	QFrame *previewDisabledWidget;
 	QPushButton *configButton;
 	OBSWeakSource source;
@@ -205,6 +212,7 @@ private:
 	bool recordingMatchMain;
 	bool startReplay;
 	bool replayAlwaysOn;
+	bool closingForRemoval = false;
 	uint32_t replayDuration;
 	std::string replayPath;
 	std::string replayFilename;
@@ -234,6 +242,7 @@ private:
 	uint32_t max_time_sec = 0;
 
 	QString currentSceneName;
+	QString currentTransitionName;
 	bool first_time = false;
 	bool multi_rtmp = false;
 	bool disable_stream_settings = false;
@@ -324,6 +333,7 @@ private:
 	void AddSourceToScene(obs_source_t *source);
 	void AddSourceTypeToMenu(QMenu *popup, const char *source_type, const char *name);
 
+	bool EnsureCanvas();
 	bool StartVideo();
 	void HandleRecordError(int code, QString last_error);
 
@@ -449,10 +459,23 @@ private slots:
 public:
 	CanvasDock(obs_data_t *settings, QWidget *parent = nullptr);
 	~CanvasDock();
+	QString GetSessionId() const { return sessionId; }
+	QString GetSessionName() const { return sessionName; }
+	int GetAudioMixerIndex() const { return audioMixerIndex; }
+	void SetSessionName(const QString &name) { sessionName = name; }
+	QString GetCanvasName() const { return canvasName; }
+	QString GetCompositeCanvasName() const { return QStringLiteral("MultiOutputComposite_%1").arg(sessionId); }
+	QString GetHotkeyId(const QString &name) const { return QStringLiteral("MultiOutputCanvas_%1_%2").arg(sessionId, name); }
 
 	void ClearScenes();
 	void StartChangingSceneCollection() { switching = true; }
 	void StopOutputs();
+	void RequestStopForClose();
+	void SetSessionVisible(bool visible);
+	void SetAudioMixerIndex(int index);
+	void ApplySessionAudioMixers();
+	bool HasActiveOutputs() const;
+	bool IsClosingForRemoval() const { return closingForRemoval; }
 	void LoadScenes();
 	void LogScenes();
 	void FinishLoading();
