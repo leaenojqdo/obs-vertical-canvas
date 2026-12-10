@@ -1,0 +1,50 @@
+name: Feature Linux Build
+run-name: Linux build for ${{ github.ref_name }} 🚧
+on:
+  push:
+    branches:
+      - 'feature/**'
+    paths-ignore:
+      - '**.md'
+permissions:
+  contents: read
+jobs:
+  linux-build:
+    name: Build Linux plugin 🐧
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Read build metadata
+        id: setup
+        run: |
+          read -r plugin_name plugin_version <<< "$(jq -r '. | {name, version} | join(" ")' buildspec.json)"
+          echo "pluginName=${plugin_name}" >> "$GITHUB_OUTPUT"
+          echo "pluginVersion=${plugin_version}" >> "$GITHUB_OUTPUT"
+
+      - name: Build plugin
+        uses: ./.github/actions/build-plugin
+        with:
+          target: x86_64
+          config: RelWithDebInfo
+
+      - name: Package plugin
+        uses: ./.github/actions/package-plugin
+        with:
+          target: x86_64
+          config: RelWithDebInfo
+          package: 'false'
+
+      - name: Upload Linux build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.setup.outputs.pluginName }}-${{ steps.setup.outputs.pluginVersion }}-linux-${{ github.sha }}
+          path: release/*
+          if-no-files-found: error
