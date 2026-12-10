@@ -5765,7 +5765,7 @@ void CanvasDock::AddSourceToScene(obs_source_t *s)
 
 	obs_scene_add(scene, duplicate);
 	ApplySessionAudioMixers();
-	if (audioMixerIndex >= 0 && (obs_source_get_output_flags(duplicate) & OBS_SOURCE_AUDIO)) {
+	if (audioMixerIndex > 0 && (obs_source_get_output_flags(duplicate) & OBS_SOURCE_AUDIO)) {
 		obs_source_set_audio_mixers(duplicate, 1u << audioMixerIndex);
 	}
 	obs_source_release(duplicate);
@@ -5884,7 +5884,7 @@ void CanvasDock::AddSourceFromAction()
 		}
 		obs_scene_add(scene, created_source);
 		ApplySessionAudioMixers();
-		if (audioMixerIndex >= 0 && (obs_source_get_output_flags(created_source) & OBS_SOURCE_AUDIO)) {
+		if (audioMixerIndex > 0 && (obs_source_get_output_flags(created_source) & OBS_SOURCE_AUDIO)) {
 			obs_source_set_audio_mixers(created_source, 1u << audioMixerIndex);
 		}
 		if (obs_source_configurable(created_source)) {
@@ -8627,7 +8627,7 @@ bool CanvasDock::SwapTransition(obs_source_t *newTransition)
 		if (canvas) {
 			obs_canvas_set_channel(canvas, 0, newTransition);
 		}
-		if (audioMixerIndex >= 0) {
+		if (audioMixerIndex > 0) {
 			ApplySessionAudioMixers();
 		}
 		obs_source_inc_showing(newTransition);
