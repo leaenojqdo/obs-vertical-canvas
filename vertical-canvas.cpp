@@ -62,7 +62,8 @@ void clear_canvas_docks()
 	while (!canvas_docks.empty()) {
 		auto it = canvas_docks.front();
 		canvas_docks.pop_front();
-		obs_frontend_remove_dock(it->parentWidget()->objectName().toUtf8().constData());
+		const auto dockId = it->GetDockId().toUtf8();
+		obs_frontend_remove_dock(dockId.constData());
 	}
 }
 
