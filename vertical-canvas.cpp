@@ -775,7 +775,7 @@ bool obs_module_load(void)
 		return false;
 	}
 
-	multi_output_log(LOG_INFO, "[Multi-Output Canvas] loaded version %s", PROJECT_VERSION);
+	multi_output_log(LOG_INFO, "[Multi-Output Canvas] loaded version %s (Qt %s)", PROJECT_VERSION, qVersion());
 	obs_frontend_add_event_callback(frontend_event, nullptr);
 
 	obs_register_source(&audio_wrapper_source);
