@@ -453,7 +453,6 @@ private slots:
 public:
 	CanvasDock(obs_data_t *settings, QWidget *parent = nullptr);
 	~CanvasDock();
-	QString GetDockId() const { return QStringLiteral("MultiOutputCanvasDock_%1").arg(sessionId); }
 	QString GetSessionId() const { return sessionId; }
 	QString GetSessionName() const { return sessionName; }
 	QString GetCanvasName() const { return canvasName; }
