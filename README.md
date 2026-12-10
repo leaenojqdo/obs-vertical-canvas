@@ -10,7 +10,7 @@ An experimental community fork of [Aitum Vertical Canvas](https://github.com/Ait
 - Explicit source sharing and safe asynchronous session teardown.
 - Linux-first development and testing.
 
-This fork is experimental. The current branch contains session-identity groundwork; the single-dock tab manager and safe concurrent-output lifecycle are still under development.
+This fork is experimental. The initial single-dock production tab manager and asynchronous close path are now implemented. True per-session audio isolation, source-sharing policy, and full concurrent-output stress testing are still under development.
 
 ## Build
 
