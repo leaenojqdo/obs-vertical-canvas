@@ -372,6 +372,108 @@ static void switch_scene(void *data, calldata_t *cd)
 	}
 }
 
+
+static CanvasDock *find_canvas_dock_by_session_id(const char *session_id)
+{
+	if (!session_id || !*session_id) {
+		return nullptr;
+	}
+	const QString requested_id = QString::fromUtf8(session_id);
+	for (const auto &it : canvas_docks) {
+		if (it && it->GetSessionId() == requested_id) {
+			return it;
+		}
+	}
+	return nullptr;
+}
+
+static void get_video_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		calldata_set_ptr(cd, "video", dock->GetVideo());
+	}
+}
+
+static void get_stream_settings_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		dock->DisableStreamSettings();
+		calldata_set_ptr(cd, "outputs", dock->SaveStreamOutputs());
+	}
+}
+
+static void set_stream_settings_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	auto outputs = static_cast<obs_data_array_t *>(calldata_ptr(cd, "outputs"));
+	if (dock && outputs) {
+		dock->DisableStreamSettings();
+		dock->LoadStreamOutputs(outputs);
+		dock->UpdateMulti();
+	}
+}
+
+static void get_stream_output_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		calldata_set_ptr(cd, "output", dock->GetStreamOutput(calldata_string(cd, "name")));
+	}
+}
+
+static void start_stream_output_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		dock->StartStreamOutput(calldata_string(cd, "name"));
+	}
+}
+
+static void stop_stream_output_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		dock->StopStreamOutput(calldata_string(cd, "name"));
+	}
+}
+
+static void add_chapter_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (!dock) {
+		return;
+	}
+	auto output = dock->GetRecordOutput();
+	if (!output) {
+		return;
+	}
+	auto ph = obs_output_get_proc_handler(output);
+	calldata_t chapter_data = {0};
+	calldata_set_string(&chapter_data, "chapter_name", calldata_string(cd, "chapter_name"));
+	proc_handler_call(ph, "add_chapter", &chapter_data);
+	calldata_free(&chapter_data);
+	obs_output_release(output);
+}
+
+static void get_scene_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		calldata_set_string(cd, "scene", dock->GetScene().toUtf8().constData());
+	}
+}
+
+static void switch_scene_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		const QString scene_name = QString::fromUtf8(calldata_string(cd, "scene"));
+		QMetaObject::invokeMethod(dock, "SwitchScene", Q_ARG(QString, scene_name));
+	}
+}
+
 obs_websocket_vendor vendor = nullptr;
 
 void vendor_request_version(obs_data_t *request_data, obs_data_t *response_data, void *)
@@ -666,6 +768,27 @@ bool obs_module_load(void)
 	proc_handler_add(ph, "void aitum_vertical_get_scene(in int width, in int height, out string scene)", get_scene, nullptr);
 	proc_handler_add(ph, "void aitum_vertical_switch_scene(in int width, in int height, in string scene)", switch_scene,
 			 nullptr);
+
+	// UUID-addressed API: unlike the legacy width/height API, this remains unambiguous
+	// when multiple production sessions use the same canvas dimensions.
+	proc_handler_add(ph, "void aitum_multi_output_get_video(in string session_id, out ptr video)",
+			 get_video_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_get_stream_settings(in string session_id, out ptr outputs)",
+			 get_stream_settings_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_set_stream_settings(in string session_id, in ptr outputs)",
+			 set_stream_settings_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_get_stream_output(in string session_id, in string name, out ptr output)",
+			 get_stream_output_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_start_stream_output(in string session_id, in string name)",
+			 start_stream_output_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_stop_stream_output(in string session_id, in string name)",
+			 stop_stream_output_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_add_chapter(in string session_id, in string chapter_name)",
+			 add_chapter_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_get_scene(in string session_id, out string scene)",
+			 get_scene_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_switch_scene(in string session_id, in string scene)",
+			 switch_scene_by_session_id, nullptr);
 
 	return true;
 }
