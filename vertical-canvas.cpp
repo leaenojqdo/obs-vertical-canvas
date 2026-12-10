@@ -6308,24 +6308,39 @@ void CanvasDock::StartReplayBuffer()
 			ShowNoReplayOutputError();
 			return;
 		}
-		obs_encoder_t *enc = obs_output_get_video_encoder(replay_output);
-		if (!enc) {
-			obs_frontend_replay_buffer_start();
-			obs_frontend_replay_buffer_stop();
-			enc = obs_output_get_video_encoder(replay_output);
-		}
-		if (!enc) {
-			obs_output_release(replay_output);
-			blog(LOG_WARNING, "[Multi-Output Canvas] error starting backtrack: no video encoder found");
-			return;
-		}
 
+		// Read the profile's replay settings without starting OBS's global
+		// replay buffer. This production owns a separate replay_output and
+		// must never toggle the main OBS replay-buffer output as a side effect.
 		auto settings = obs_output_get_settings(replay_output);
 		obs_output_release(replay_output);
-		if (!strlen(obs_data_get_string(settings, "directory"))) {
-			obs_frontend_replay_buffer_start();
-			obs_frontend_replay_buffer_stop();
+
+		if (replayPath.empty()) {
+			replayPath = obs_data_get_string(settings, "directory");
 		}
+		if (replayPath.empty() && !recordPath.empty()) {
+			replayPath = recordPath;
+		}
+		if (replayPath.empty()) {
+			auto profile_config = obs_frontend_get_profile_config();
+			const char *mode = config_get_string(profile_config, "Output", "Mode");
+			const char *directory = nullptr;
+			if (mode && strcmp(mode, "Advanced") == 0) {
+				directory = config_get_string(profile_config, "AdvOut", "RecFilePath");
+			} else {
+				directory = config_get_string(profile_config, "SimpleOutput", "FilePath");
+			}
+			if (directory) {
+				replayPath = directory;
+			}
+		}
+		if (replayPath.empty()) {
+			obs_data_release(settings);
+			blog(LOG_WARNING, "[Multi-Output Canvas] error starting backtrack: no replay directory is configured");
+			return;
+		}
+		obs_data_set_string(settings, "directory", replayPath.c_str());
+
 		if (!replayDuration) {
 			replayDuration = (uint32_t)obs_data_get_int(settings, "max_time_sec");
 			if (!replayDuration) {
@@ -8285,39 +8300,21 @@ void CanvasDock::OnRecordStart()
 
 void CanvasDock::TryRemux(QString path)
 {
-	const obs_encoder_t *videoEncoder = nullptr;
-	obs_output_t *ro = obs_frontend_get_recording_output();
-	if (ro) {
-		videoEncoder = obs_output_get_video_encoder(ro);
-		obs_output_release(ro);
-	}
+	// Inspect this session's encoder. Never start/stop OBS's global replay or
+	// recording outputs just to discover whether this session's file can remux.
+	obs_encoder_t *videoEncoder = recordOutput ? obs_output_get_video_encoder(recordOutput) : nullptr;
 	if (!videoEncoder) {
-		if (!config_get_bool(obs_frontend_get_profile_config(), "Video", "AutoRemux")) {
-			return;
+		if (config_get_bool(obs_frontend_get_profile_config(), "Video", "AutoRemux")) {
+			blog(LOG_WARNING,
+			     "[Multi-Output Canvas] Skipping automatic remux for session %s: no session video encoder is available",
+			     sessionId.toUtf8().constData());
 		}
+		return;
 	}
-	if (!videoEncoder) {
-		obs_frontend_replay_buffer_start();
-		obs_frontend_replay_buffer_stop();
-		ro = obs_frontend_get_recording_output();
-		if (ro) {
-			videoEncoder = obs_output_get_video_encoder(ro);
-			obs_output_release(ro);
-		}
-	}
-	if (!videoEncoder) {
-		obs_frontend_recording_start();
-		obs_frontend_recording_stop();
-		ro = obs_frontend_get_recording_output();
-		if (ro) {
-			videoEncoder = obs_output_get_video_encoder(ro);
-			obs_output_release(ro);
-		}
-	}
-	if (videoEncoder) {
-		const auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-		QMetaObject::invokeMethod(main_window, "RecordingFileChanged", Q_ARG(QString, path));
-	}
+	obs_encoder_release(videoEncoder);
+
+	const auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	QMetaObject::invokeMethod(main_window, "RecordingFileChanged", Q_ARG(QString, path));
 }
 
 void CanvasDock::OnRecordStop(int code, QString last_error)
