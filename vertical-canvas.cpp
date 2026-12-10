@@ -60,15 +60,15 @@ OBS_MODULE_USE_DEFAULT_LOCALE("multi-output-canvas", "en-US")
 #define SPACER_LABEL_MARGIN 6.0f
 
 inline std::list<CanvasDock *> canvas_docks;
+static QTabWidget *sessionTabs = nullptr;
 
 void clear_canvas_docks()
 {
-	while (!canvas_docks.empty()) {
-		auto it = canvas_docks.front();
-		canvas_docks.pop_front();
-		const auto dockId = it->GetDockId().toUtf8();
-		obs_frontend_remove_dock(dockId.constData());
+	if (sessionTabs) {
+		obs_frontend_remove_dock("MultiOutputCanvasDock");
+		sessionTabs = nullptr;
 	}
+	canvas_docks.clear();
 }
 
 static void ensure_directory(char *path)
@@ -96,9 +96,6 @@ static void ensure_directory(char *path)
 
 static void save_canvas()
 {
-	if (canvas_docks.empty()) {
-		return;
-	}
 	char *path = obs_module_config_path("config.json");
 	if (!path) {
 		return;
@@ -806,6 +803,77 @@ bool obs_module_load(void)
 	return true;
 }
 
+static void remove_session_tab(CanvasDock *dock)
+{
+	if (!sessionTabs || !dock) {
+		return;
+	}
+	const int index = sessionTabs->indexOf(dock);
+	if (index < 0) {
+		return;
+	}
+	sessionTabs->removeTab(index);
+	canvas_docks.remove(dock);
+	dock->deleteLater();
+	save_canvas();
+}
+
+static void close_session_tab(int index)
+{
+	if (!sessionTabs || index < 0 || index >= sessionTabs->count()) {
+		return;
+	}
+	auto dock = qobject_cast<CanvasDock *>(sessionTabs->widget(index));
+	if (!dock || dock->IsClosingForRemoval()) {
+		return;
+	}
+	if (dock->HasActiveOutputs()) {
+		const auto result = QMessageBox::question(
+			sessionTabs, QString::fromUtf8(obs_module_text("CloseProduction")),
+			QString::fromUtf8(obs_module_text("CloseProductionActive")),
+			QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+		if (result != QMessageBox::Yes) {
+			return;
+		}
+	}
+
+	dock->RequestStopForClose();
+	sessionTabs->setTabText(index, dock->GetSessionName() + " (" +
+					QString::fromUtf8(obs_module_text("StoppingProduction")) + ")");
+
+	auto timer = new QTimer(sessionTabs);
+	timer->setInterval(100);
+	QObject::connect(timer, &QTimer::timeout, sessionTabs, [timer, dock] {
+		if (dock->HasActiveOutputs()) {
+			return;
+		}
+		timer->stop();
+		// The OBS output-stop callbacks queue their final UI updates. Queue this
+		// destruction check behind those updates before releasing the session.
+		QMetaObject::invokeMethod(sessionTabs, [timer, dock] {
+			if (dock->HasActiveOutputs()) {
+				timer->start();
+				return;
+			}
+			timer->deleteLater();
+			remove_session_tab(dock);
+		}, Qt::QueuedConnection);
+	});
+	timer->start();
+}
+
+static CanvasDock *add_session_tab(obs_data_t *settings = nullptr)
+{
+	if (!sessionTabs) {
+		return nullptr;
+	}
+	auto dock = new CanvasDock(settings, sessionTabs);
+	canvas_docks.push_back(dock);
+	const int index = sessionTabs->addTab(dock, dock->GetSessionName());
+	sessionTabs->setCurrentIndex(index);
+	return dock;
+}
+
 void obs_module_post_load(void)
 {
 	const auto path = obs_module_config_path("config.json");
@@ -813,92 +881,56 @@ void obs_module_post_load(void)
 	bfree(path);
 	if (!config) {
 		config = obs_data_create();
-		blog(LOG_WARNING, "[Vertical Canvas] No configuration file loaded");
+		blog(LOG_WARNING, "[Multi-Output Canvas] No configuration file loaded");
 	} else {
-		blog(LOG_INFO, "[Vertical Canvas] Loaded configuration file");
+		blog(LOG_INFO, "[Multi-Output Canvas] Loaded configuration file");
 	}
 
-	const auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	const auto mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	auto canvas = obs_data_get_array(config, "canvas");
 	obs_data_release(config);
 	if (!canvas) {
 		canvas = obs_data_array_create();
-		blog(LOG_WARNING, "[Vertical Canvas] no canvas found in configuration");
+		blog(LOG_WARNING, "[Multi-Output Canvas] No production sessions found in configuration");
 	}
+
+	sessionTabs = new QTabWidget(mainWindow);
+	sessionTabs->setDocumentMode(true);
+	sessionTabs->setMovable(true);
+	sessionTabs->setTabsClosable(true);
+	QObject::connect(sessionTabs, &QTabWidget::tabCloseRequested, sessionTabs, close_session_tab);
+
 	const auto count = obs_data_array_count(canvas);
 	if (!count) {
-		const auto canvasDock = new CanvasDock(nullptr, main_window);
-		const QString title = QString::fromUtf8(obs_module_text("Vertical"));
-		const auto name = canvasDock->GetDockId().toUtf8();
-		if (obs_frontend_add_dock_by_id(name.constData(), title.toUtf8().constData(), canvasDock)) {
-			canvas_docks.push_back(canvasDock);
-		} else {
-			blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register session dock %s", canvasDock->GetSessionId().toUtf8().constData());
-			delete canvasDock;
-		}
-		blog(LOG_INFO, "[Vertical Canvas] New Canvas created");
+		add_session_tab();
+		blog(LOG_INFO, "[Multi-Output Canvas] Created default production session");
 	} else {
 		for (size_t i = 0; i < count; i++) {
 			const auto item = obs_data_array_item(canvas, i);
-			const auto canvasDock = new CanvasDock(item, main_window);
-			const QString title = QString::fromUtf8(obs_module_text("Vertical"));
-			const auto name = canvasDock->GetDockId().toUtf8();
-			if (obs_frontend_add_dock_by_id(name.constData(), title.toUtf8().constData(), canvasDock)) {
-				canvas_docks.push_back(canvasDock);
-			} else {
-				blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register session dock %s", canvasDock->GetSessionId().toUtf8().constData());
-				delete canvasDock;
-			}
+			add_session_tab(item);
 			obs_data_release(item);
 		}
 	}
 	obs_data_array_release(canvas);
 
-#ifndef MULTI_OUTPUT_CANVAS_DISABLE_UPSTREAM_UPDATE_CHECK
-	std::string url = "https://api.aitum.tv/plugin/vertical?version=" PROJECT_VERSION;
-	const char *pguid = config_get_string(obs_frontend_get_app_config(), "General", "InstallGUID");
-	if (pguid) {
-		url += "&uuid=";
-		url += pguid;
-	}
+	auto addButton = new QToolButton(sessionTabs);
+	addButton->setText("+");
+	addButton->setToolTip(QString::fromUtf8(obs_module_text("AddProduction")));
+	addButton->setAutoRaise(true);
+	sessionTabs->setCornerWidget(addButton, Qt::TopRightCorner);
+	QObject::connect(addButton, &QToolButton::clicked, sessionTabs, [] {
+		add_session_tab();
+		save_canvas();
+	});
 
-	version_update_info = update_info_create_single("[Vertical Canvas]", "OBS", url.c_str(), version_info_downloaded, nullptr);
-#else
-	// The upstream updater sends the OBS install GUID to Aitum's API. This
-	// community fork intentionally disables that check until it has its own
-	// transparent, opt-in release/update mechanism.
-	version_update_info = nullptr;
-#endif
-
-	if (!vendor) {
-		vendor = obs_websocket_register_vendor("aitum-vertical-canvas");
+	const auto title = QString::fromUtf8(obs_module_text("Vertical"));
+	if (!obs_frontend_add_dock_by_id("MultiOutputCanvasDock", title.toUtf8().constData(), sessionTabs)) {
+		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register the production manager dock");
+		delete sessionTabs;
+		sessionTabs = nullptr;
+		canvas_docks.clear();
 	}
-	if (!vendor) {
-		return;
-	}
-	obs_websocket_vendor_register_request(vendor, "version", vendor_request_version, nullptr);
-	obs_websocket_vendor_register_request(vendor, "switch_scene", vendor_request_switch_scene, nullptr);
-	obs_websocket_vendor_register_request(vendor, "current_scene", vendor_request_current_scene, nullptr);
-	obs_websocket_vendor_register_request(vendor, "get_scenes", vendor_request_get_scenes, nullptr);
-	obs_websocket_vendor_register_request(vendor, "status", vendor_request_status, nullptr);
-	obs_websocket_vendor_register_request(vendor, "start_streaming", vendor_request_invoke, (void *)"StartStream");
-	obs_websocket_vendor_register_request(vendor, "stop_streaming", vendor_request_invoke, (void *)"StopStream");
-	obs_websocket_vendor_register_request(vendor, "toggle_streaming", vendor_request_invoke, (void *)"StreamButtonClicked");
-	obs_websocket_vendor_register_request(vendor, "start_recording", vendor_request_invoke, (void *)"StartRecord");
-	obs_websocket_vendor_register_request(vendor, "stop_recording", vendor_request_invoke, (void *)"StopRecord");
-	obs_websocket_vendor_register_request(vendor, "toggle_recording", vendor_request_invoke, (void *)"RecordButtonClicked");
-	obs_websocket_vendor_register_request(vendor, "start_backtrack", vendor_request_invoke, (void *)"StartReplayBuffer");
-	obs_websocket_vendor_register_request(vendor, "stop_backtrack", vendor_request_invoke, (void *)"StopReplayBuffer");
-	obs_websocket_vendor_register_request(vendor, "save_backtrack", vendor_request_save_replay, nullptr);
-	obs_websocket_vendor_register_request(vendor, "start_virtual_camera", vendor_request_invoke, (void *)"StartVirtualCam");
-	obs_websocket_vendor_register_request(vendor, "stop_virtual_camera", vendor_request_invoke, (void *)"StopVirtualCam");
-	obs_websocket_vendor_register_request(vendor, "update_stream_key", vendor_request_update_stream_key, nullptr);
-	obs_websocket_vendor_register_request(vendor, "update_stream_server", vendor_request_update_stream_server, nullptr);
-	obs_websocket_vendor_register_request(vendor, "add_chapter", vendor_request_add_chapter, nullptr);
-	obs_websocket_vendor_register_request(vendor, "pause_recording", vendor_request_pause_recording, nullptr);
-	obs_websocket_vendor_register_request(vendor, "unpause_recording", vendor_request_unpause_recording, nullptr);
 }
-
 void obs_module_unload(void)
 {
 	if (vendor && obs_get_module("obs-websocket")) {
@@ -7528,6 +7560,9 @@ void CanvasDock::RequestStopForClose()
 		return;
 	}
 	closingForRemoval = true;
+	if (statusLabel) {
+		statusLabel->setText(QString::fromUtf8(obs_module_text("StoppingProduction")));
+	}
 	// Prevent the replay-buffer policy from restarting an output while the
 	// session is being removed.
 	replayAlwaysOn = false;
