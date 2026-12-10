@@ -6636,16 +6636,22 @@ obs_encoder_t *CanvasDock::GetRecordVideoEncoder()
 		}
 	}
 
-	if (!video_encoder && replayOutput) {
+	if (!video_encoder && enc_id && replayOutput) {
 		auto re = obs_output_get_video_encoder(replayOutput);
-		if (re && strcmp(enc_id, obs_encoder_get_id(re)) == 0) {
-			video_encoder = obs_encoder_get_ref(re);
+		if (re) {
+			if (strcmp(enc_id, obs_encoder_get_id(re)) == 0) {
+				video_encoder = obs_encoder_get_ref(re);
+			}
+			obs_encoder_release(re);
 		}
 	}
-	if (!video_encoder && recordOutput) {
+	if (!video_encoder && enc_id && recordOutput) {
 		auto re = obs_output_get_video_encoder(recordOutput);
-		if (re && strcmp(enc_id, obs_encoder_get_id(re)) == 0) {
-			video_encoder = obs_encoder_get_ref(re);
+		if (re) {
+			if (strcmp(enc_id, obs_encoder_get_id(re)) == 0) {
+				video_encoder = obs_encoder_get_ref(re);
+			}
+			obs_encoder_release(re);
 		}
 	}
 	if (!video_encoder && enc_id) {
