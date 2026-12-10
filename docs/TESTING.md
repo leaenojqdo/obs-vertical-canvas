@@ -1,6 +1,8 @@
 # Experimental test checklist
 
-The current fork is an experimental build. Install it alongside the original Aitum Vertical plugin; its package name, OBS module ID, manifest ID, private source IDs, canvas names, dock ID, and hotkey IDs are namespaced separately.
+The current fork is an experimental build. It has its own package name, OBS module ID, manifest ID, private source IDs, canvas names, dock ID, and hotkey IDs, so it can be installed side-by-side with Aitum Vertical.
+
+For a non-system-wide installation, extract the user-local Linux archive and copy its `multi-output-canvas` folder into `~/.config/obs-studio/plugins/`. The final binary path should be `~/.config/obs-studio/plugins/multi-output-canvas/bin/64bit/multi-output-canvas.so`. To uninstall, close OBS and delete only that plugin folder.
 
 ## Diagnostic logs
 
@@ -16,16 +18,18 @@ If OBS or the plugin fails, preserve the newest plugin log and the matching OBS 
 
 ## Current safety limitations
 
-- Per-session virtual camera is intentionally disabled in this experimental build. OBS exposes a frontend-global virtual-camera output, so the plugin must not start or stop it on behalf of an individual production.
-- Recording/replay audio encoders are now created per session without starting/stopping OBS's global recording or replay outputs to discover encoder settings. Their input still uses OBS's global program audio mix; independent audio buses are not implemented.
-- Closing a production keeps it alive if outputs remain active. After 30 seconds, the tab is marked as timed out and remains retained while shutdown is retried; it is never force-destroyed just to make the tab disappear.
+- Per-session virtual camera is intentionally disabled. The plugin does not call OBS's frontend-global virtual-camera output.
+- Recording/replay/stream encoders are session-owned and no longer require toggling OBS's main recording or replay outputs to discover encoders. Audio input still comes from OBS's global program mix; independent audio buses are not implemented.
+- New sources are created privately per session. Existing sources are duplicated where possible; if OBS marks one as non-duplicable, the plugin refuses to add it rather than sharing mutable state.
+- Closing a production keeps it alive if outputs remain active. After 30 seconds, the tab logs a timeout and remains retained while shutdown is retried; it is never force-destroyed just to make the tab disappear.
+- Removing an active stream from its settings requests a stop but defers releasing its output/service. Stop it and apply the settings again to complete removal.
 
 ## Before testing
 
 - Keep the original Aitum Vertical package installed.
 - Use a test recording directory and short recordings.
 - Do not uninstall or overwrite the original plugin.
-- The Linux build currently uses the OBS 31.1.0 build baseline. The target system uses OBS 32.2.0, so loading and runtime compatibility must be verified.
+- The latest Linux build and PR matrix compile against OBS Studio 32.2.0 on Ubuntu 24.04 (the build log reports `32.2.0-0obsproject1~noble`). This matches the target OBS version and Pop!_OS 24.04 base, but runtime loading and behavior still need testing on the actual machine.
 
 ## UI smoke test
 
@@ -59,7 +63,7 @@ If OBS or the plugin fails, preserve the newest plugin log and the matching OBS 
 
 - Multiple simultaneous recordings/streams under sustained load.
 - Truly independent audio mixes. Some audio paths still use OBS-global audio resources.
-- Advanced source-sharing behavior when filters or properties are edited from different sessions.
+- Device-specific source duplication behavior and filters/properties on duplicated sources.
 - Recovery from a driver/device failure or an output that never completes shutdown.
 
 If a test fails, keep the OBS log and note which step failed. Do not force-kill OBS during a session close unless OBS is genuinely unresponsive; the close path intentionally waits rather than releasing active output resources.
