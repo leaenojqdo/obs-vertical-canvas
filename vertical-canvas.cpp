@@ -1096,6 +1096,9 @@ bool CanvasDock::HasScene(QString sceneName) const
 
 void CanvasDock::CheckReplayBuffer(bool start)
 {
+	if (closingForRemoval) {
+		return;
+	}
 	if (replayAlwaysOn) {
 		StartReplayBuffer();
 		return;
@@ -5526,6 +5529,9 @@ void CanvasDock::VirtualCamButtonClicked()
 
 void CanvasDock::StartVirtualCam()
 {
+	if (closingForRemoval) {
+		return;
+	}
 	CheckReplayBuffer(true);
 	const auto output = obs_frontend_get_virtualcam_output();
 	if (obs_output_active(output)) {
@@ -5768,6 +5774,9 @@ void CanvasDock::RecordButtonClicked()
 
 void CanvasDock::StartRecord()
 {
+	if (closingForRemoval) {
+		return;
+	}
 	if (obs_output_active(recordOutput)) {
 		return;
 	}
@@ -6134,6 +6143,9 @@ void CanvasDock::ShowNoReplayOutputError()
 
 void CanvasDock::StartReplayBuffer()
 {
+	if (closingForRemoval) {
+		return;
+	}
 	if (obs_output_active(replayOutput)) {
 		return;
 	}
@@ -7015,6 +7027,9 @@ obs_encoder_t *CanvasDock::GetStreamAudioEncoder()
 
 void CanvasDock::StartStream()
 {
+	if (closingForRemoval) {
+		return;
+	}
 	bool to_start = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
 		if (obs_output_active(it->output)) {
@@ -7500,6 +7515,38 @@ void CanvasDock::StopOutputs()
 		obs_canvas_set_channel(canvas, 0, nullptr);
 	}
 }
+
+void CanvasDock::RequestStopForClose()
+{
+	if (closingForRemoval) {
+		return;
+	}
+	closingForRemoval = true;
+	// Prevent the replay-buffer policy from restarting an output while the
+	// session is being removed.
+	replayAlwaysOn = false;
+	startReplay = false;
+	StopRecord();
+	StopStream();
+	StopReplayBuffer();
+	StopVirtualCam();
+}
+
+bool CanvasDock::HasActiveOutputs() const
+{
+	if ((recordOutput && obs_output_active(recordOutput)) ||
+	    (replayOutput && obs_output_active(replayOutput)) ||
+	    (virtualCamOutput && obs_output_active(virtualCamOutput))) {
+		return true;
+	}
+	for (const auto &stream : streamOutputs) {
+		if (stream.output && obs_output_active(stream.output)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 
 void CanvasDock::LoadScenes()
 {
@@ -9256,6 +9303,9 @@ obs_data_array_t *CanvasDock::SaveStreamOutputs()
 
 void CanvasDock::StartStreamOutput(std::string name)
 {
+	if (closingForRemoval) {
+		return;
+	}
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); it++) {
 		if (it->name == name) {
 			StartStreamOutput(it);
