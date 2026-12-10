@@ -98,6 +98,7 @@ private:
 	QVBoxLayout *mainLayout;
 	OBSQTDisplay *preview;
 	bool preview_disabled = false;
+	bool sessionVisible = false;
 	QFrame *previewDisabledWidget;
 	QPushButton *configButton;
 	OBSWeakSource source;
@@ -463,6 +464,7 @@ public:
 	void StartChangingSceneCollection() { switching = true; }
 	void StopOutputs();
 	void RequestStopForClose();
+	void SetSessionVisible(bool visible);
 	bool HasActiveOutputs() const;
 	bool IsClosingForRemoval() const { return closingForRemoval; }
 	void LoadScenes();
