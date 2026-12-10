@@ -6164,6 +6164,15 @@ void CanvasDock::StartRecord()
 	obs_output_update(recordOutput, ps);
 	obs_data_release(ps);
 
+	if (!obs_output_get_audio_encoder(recordOutput, 0)) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Refusing to start recording in session %s without its isolated audio encoder",
+				 sessionId.toUtf8().constData());
+		if (started_video) {
+			DestroyVideo();
+		}
+		return;
+	}
 	SendVendorEvent("recording_starting");
 	const bool success = obs_output_start(recordOutput);
 	if (!success) {
@@ -7152,6 +7161,14 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 		}
 		return;
 	}
+	if (!obs_output_get_audio_encoder(it->output, 0)) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s without its isolated audio encoder",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		if (started_video) {
+			DestroyVideo();
+		}
+		return;
+	}
 	if (!obs_output_start(it->output)) {
 		if (started_video) {
 			DestroyVideo();
@@ -7582,6 +7599,11 @@ void CanvasDock::StartStream()
 		}
 		if (!obs_output_get_video_encoder(it->output)) {
 			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s without a video encoder",
+					 it->name.c_str(), sessionId.toUtf8().constData());
+			continue;
+		}
+		if (!obs_output_get_audio_encoder(it->output, 0)) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s without its isolated audio encoder",
 					 it->name.c_str(), sessionId.toUtf8().constData());
 			continue;
 		}
