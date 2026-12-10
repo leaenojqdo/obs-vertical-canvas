@@ -6104,7 +6104,10 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 			continue;
 		}
 
+		// obs_output_get_audio_encoder() returns a borrowed pointer. Only
+		// release the reference returned by obs_audio_encoder_create().
 		obs_encoder_t *encoder = nullptr;
+		bool createdEncoder = false;
 		if (replayOutput) {
 			encoder = obs_output_get_audio_encoder(replayOutput, idx);
 		}
@@ -6113,7 +6116,6 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 		}
 
 		if (encoder && strcmp(obs_encoder_get_id(encoder), "ffmpeg_aac") != 0) {
-			obs_encoder_release(encoder);
 			encoder = nullptr;
 		}
 
@@ -6140,6 +6142,7 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 							   track, nullptr);
 			obs_data_release(settings);
 			if (encoder) {
+				createdEncoder = true;
 				obs_encoder_set_audio(encoder, obs_get_audio());
 			}
 		}
@@ -6154,15 +6157,11 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 
 		obs_encoder_t *oldEncoder = obs_output_get_audio_encoder(output, idx);
 		if (oldEncoder != encoder) {
+			// obs_output_set_audio_encoder() takes its own reference.
 			obs_output_set_audio_encoder(output, encoder, idx);
-			if (oldEncoder) {
-				obs_encoder_release(oldEncoder);
-			}
-		} else {
+		}
+		if (createdEncoder) {
 			obs_encoder_release(encoder);
-			if (oldEncoder) {
-				obs_encoder_release(oldEncoder);
-			}
 		}
 		idx++;
 	}
@@ -6657,7 +6656,6 @@ obs_encoder_t *CanvasDock::GetRecordVideoEncoder()
 			if (strcmp(enc_id, obs_encoder_get_id(re)) == 0) {
 				video_encoder = obs_encoder_get_ref(re);
 			}
-			obs_encoder_release(re);
 		}
 	}
 	if (!video_encoder && enc_id && recordOutput) {
@@ -6666,7 +6664,6 @@ obs_encoder_t *CanvasDock::GetRecordVideoEncoder()
 			if (strcmp(enc_id, obs_encoder_get_id(re)) == 0) {
 				video_encoder = obs_encoder_get_ref(re);
 			}
-			obs_encoder_release(re);
 		}
 	}
 	if (!video_encoder && enc_id) {
@@ -6717,7 +6714,6 @@ obs_encoder_t *CanvasDock::GetRecordVideoEncoder()
 				}
 				obs_data_release(profileSettings);
 			}
-			obs_encoder_release(profileEncoder);
 		} else {
 			multi_output_log(LOG_WARNING,
 					 "[Multi-Output Canvas] No active profile video encoder is available; using the session encoder defaults for session %s",
@@ -8276,7 +8272,7 @@ void CanvasDock::TryRemux(QString path)
 		}
 		return;
 	}
-	obs_encoder_release(videoEncoder);
+	// obs_output_get_video_encoder() returns a borrowed pointer.
 
 	const auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	QMetaObject::invokeMethod(main_window, "RecordingFileChanged", Q_ARG(QString, path));
