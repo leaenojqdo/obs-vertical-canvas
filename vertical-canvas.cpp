@@ -8306,6 +8306,7 @@ void CanvasDock::FinishLoading()
 	dock->show();
 	sessionTabs->show();
 	save_canvas();
+	multi_output_log(LOG_INFO, "[Multi-Output Canvas] Production manager dock initialized after frontend loading");
 }
 
 void CanvasDock::OnRecordStart()
