@@ -418,25 +418,28 @@ static void set_stream_settings_by_session_id(void *, calldata_t *cd)
 
 static void get_stream_output_by_session_id(void *, calldata_t *cd)
 {
+	const char *name = calldata_string(cd, "name");
 	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
-	if (dock) {
-		calldata_set_ptr(cd, "output", dock->GetStreamOutput(calldata_string(cd, "name")));
+	if (dock && name && *name) {
+		calldata_set_ptr(cd, "output", dock->GetStreamOutput(name));
 	}
 }
 
 static void start_stream_output_by_session_id(void *, calldata_t *cd)
 {
+	const char *name = calldata_string(cd, "name");
 	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
-	if (dock) {
-		dock->StartStreamOutput(calldata_string(cd, "name"));
+	if (dock && name && *name) {
+		dock->StartStreamOutput(name);
 	}
 }
 
 static void stop_stream_output_by_session_id(void *, calldata_t *cd)
 {
+	const char *name = calldata_string(cd, "name");
 	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
-	if (dock) {
-		dock->StopStreamOutput(calldata_string(cd, "name"));
+	if (dock && name && *name) {
+		dock->StopStreamOutput(name);
 	}
 }
 
@@ -451,10 +454,13 @@ static void add_chapter_by_session_id(void *, calldata_t *cd)
 		return;
 	}
 	auto ph = obs_output_get_proc_handler(output);
-	calldata_t chapter_data = {0};
-	calldata_set_string(&chapter_data, "chapter_name", calldata_string(cd, "chapter_name"));
-	proc_handler_call(ph, "add_chapter", &chapter_data);
-	calldata_free(&chapter_data);
+	const char *chapter_name = calldata_string(cd, "chapter_name");
+	if (ph && chapter_name && *chapter_name) {
+		calldata_t chapter_data = {0};
+		calldata_set_string(&chapter_data, "chapter_name", chapter_name);
+		proc_handler_call(ph, "add_chapter", &chapter_data);
+		calldata_free(&chapter_data);
+	}
 	obs_output_release(output);
 }
 
