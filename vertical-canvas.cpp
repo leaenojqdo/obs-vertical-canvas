@@ -1280,6 +1280,7 @@ void CanvasDock::CreateScenesRow()
 CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	: QFrame(parent),
 	  action(nullptr),
+	  // Passing this installs the layout on the widget; do not call setLayout() again.
 	  mainLayout(new QVBoxLayout(this)),
 	  preview(new OBSQTDisplay(this)),
 	  eventFilter(BuildEventFilter())
