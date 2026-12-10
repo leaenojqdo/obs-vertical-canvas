@@ -79,6 +79,15 @@ struct SessionAudioMixerContext {
 	std::unordered_set<obs_scene_t *> visitedScenes;
 };
 
+static bool session_audio_encoder_matches(obs_output_t *output, int mixerIndex)
+{
+	if (!output || mixerIndex < 0 || mixerIndex >= MAX_AUDIO_MIXES) {
+		return false;
+	}
+	obs_encoder_t *encoder = obs_output_get_audio_encoder(output, 0);
+	return encoder && obs_encoder_get_mixer_index(encoder) == (size_t)mixerIndex;
+}
+
 static bool apply_session_audio_mixers_to_scene(obs_scene_t *scene, obs_sceneitem_t *item, void *param)
 {
 	auto *context = static_cast<SessionAudioMixerContext *>(param);
@@ -6164,9 +6173,9 @@ void CanvasDock::StartRecord()
 	obs_output_update(recordOutput, ps);
 	obs_data_release(ps);
 
-	if (!obs_output_get_audio_encoder(recordOutput, 0)) {
+	if (!session_audio_encoder_matches(recordOutput, audioMixerIndex)) {
 		multi_output_log(LOG_ERROR,
-				 "[Multi-Output Canvas] Refusing to start recording in session %s without its isolated audio encoder",
+				 "[Multi-Output Canvas] Refusing to start recording in session %s: its audio encoder is missing or bound to another mixer",
 				 sessionId.toUtf8().constData());
 		if (started_video) {
 			DestroyVideo();
@@ -7161,8 +7170,8 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 		}
 		return;
 	}
-	if (!obs_output_get_audio_encoder(it->output, 0)) {
-		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s without its isolated audio encoder",
+	if (!session_audio_encoder_matches(it->output, audioMixerIndex)) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s: its audio encoder is missing or bound to another mixer",
 				 it->name.c_str(), sessionId.toUtf8().constData());
 		if (started_video) {
 			DestroyVideo();
@@ -7602,8 +7611,8 @@ void CanvasDock::StartStream()
 					 it->name.c_str(), sessionId.toUtf8().constData());
 			continue;
 		}
-		if (!obs_output_get_audio_encoder(it->output, 0)) {
-			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s without its isolated audio encoder",
+		if (!session_audio_encoder_matches(it->output, audioMixerIndex)) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s: its audio encoder is missing or bound to another mixer",
 					 it->name.c_str(), sessionId.toUtf8().constData());
 			continue;
 		}
