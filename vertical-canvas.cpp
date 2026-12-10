@@ -341,6 +341,7 @@ static bool apply_session_audio_mixers_to_canvas(void *param, obs_source_t *scen
 void clear_canvas_docks()
 {
 	frontendLoaded = false;
+	set_global_audio_mixer_reservations(0);
 	if (sessionTabs) {
 		obs_frontend_remove_dock("MultiOutputCanvasDock");
 		sessionTabs = nullptr;
@@ -1063,6 +1064,7 @@ bool obs_module_load(void)
 	}
 
 	multi_output_log(LOG_INFO, "[Multi-Output Canvas] loaded version %s (Qt %s)", PROJECT_VERSION, qVersion());
+	initialize_global_audio_mixer_reservations();
 	obs_frontend_add_event_callback(frontend_event, nullptr);
 
 	obs_register_source(&audio_wrapper_source);
@@ -1104,6 +1106,7 @@ static void remove_session_tab(CanvasDock *dock)
 	}
 	sessionTabs->removeTab(index);
 	canvas_docks.remove(dock);
+	update_global_audio_mixer_reservations();
 	dock->deleteLater();
 	save_canvas();
 }
@@ -1180,8 +1183,10 @@ static CanvasDock *add_session_tab(obs_data_t *settings = nullptr, bool activate
 			usedMixers[existing->GetAudioMixerIndex()] = true;
 		}
 	}
+	// Mixer 0 (OBS Track 1) remains the main OBS mix. Production sessions
+	// reserve tracks 2..6, which are removed temporarily from global sources.
 	int mixerIndex = -1;
-	for (int i = 0; i < MAX_AUDIO_MIXES; ++i) {
+	for (int i = 1; i < MAX_AUDIO_MIXES; ++i) {
 		if (!usedMixers[i]) {
 			mixerIndex = i;
 			break;
@@ -1189,6 +1194,7 @@ static CanvasDock *add_session_tab(obs_data_t *settings = nullptr, bool activate
 	}
 	dock->SetAudioMixerIndex(mixerIndex);
 	canvas_docks.push_back(dock);
+	update_global_audio_mixer_reservations();
 	const int index = sessionTabs->addTab(dock, dock->GetSessionName());
 	if (activate) {
 		sessionTabs->setCurrentIndex(index);
@@ -1337,6 +1343,7 @@ void obs_module_unload(void)
 		obs_websocket_vendor_unregister_request(vendor, "unpause_recording");
 	}
 	obs_frontend_remove_event_callback(frontend_event, nullptr);
+	shutdown_global_audio_mixer_reservations();
 	if (version_update_info) {
 		update_info_destroy(version_update_info);
 		version_update_info = nullptr;
@@ -8170,35 +8177,22 @@ void CanvasDock::ApplySessionAudioMixers()
 	SessionAudioMixerContext context = {};
 	context.mixerMask = 1u << audioMixerIndex;
 
-	// The canvas enumerator exposes scene roots, but the active transition is
-	// the actual source attached to the canvas channel. Route it explicitly as
-	// well; otherwise its default all-mixer mask can leak the session's mixed
-	// audio into other session buses.
+	// Route the active transition and every scene/group node in the session.
+	// Global OBS sources are intentionally rejected here: their reserved mixer
+	// bits are filtered by the reservation manager and cannot safely be shared
+	// between the main canvas and an isolated production.
+	audioRoutingValid = true;
 	obs_source_t *outputSource = obs_weak_source_get_source(source);
-	if (outputSource && (obs_source_get_output_flags(outputSource) & OBS_SOURCE_AUDIO)) {
-		const uint32_t previousMask = obs_source_get_audio_mixers(outputSource);
-		obs_source_set_audio_mixers(outputSource, context.mixerMask);
-		const uint32_t appliedMask = obs_source_get_audio_mixers(outputSource);
-		if (appliedMask != context.mixerMask) {
-			context.mismatchedSources++;
-			multi_output_log(LOG_ERROR,
-					 "[Multi-Output Canvas] Session output transition '%s' (%s @%p) mixer mask mismatch: previous=0x%02x expected=0x%02x actual=0x%02x",
-					 obs_source_get_name(outputSource), obs_source_get_id(outputSource),
-					 (void *)outputSource, previousMask, context.mixerMask, appliedMask);
-		} else {
-			multi_output_log(LOG_INFO,
-					 "[Multi-Output Canvas] Session output transition '%s' (%s @%p) routed to mixer %d",
-					 obs_source_get_name(outputSource), obs_source_get_id(outputSource),
-					 (void *)outputSource, audioMixerIndex + 1);
-		}
-	}
+	route_session_audio_source(outputSource, &context, "Session output transition");
 	obs_source_release(outputSource);
 
 	obs_canvas_enum_scenes(canvas, apply_session_audio_mixers_to_canvas, &context);
+	audioRoutingValid = context.mismatchedSources == 0;
 	multi_output_log(context.mismatchedSources ? LOG_ERROR : LOG_INFO,
-			 "[Multi-Output Canvas] Audio routing audit: %zu source references across %zu scenes; %zu mask mismatches; mixer %d (mask 0x%02x); session %s",
+			 "[Multi-Output Canvas] Audio routing audit: %zu source references across %zu scenes; %zu mask mismatches; %zu shared global sources; mixer %d (mask 0x%02x); session %s",
 			 context.routedSources, context.visitedScenes.size(), context.mismatchedSources,
-			 audioMixerIndex + 1, context.mixerMask, sessionId.toUtf8().constData());
+			 context.sharedGlobalSources, audioMixerIndex + 1, context.mixerMask,
+			 sessionId.toUtf8().constData());
 }
 
 void CanvasDock::SetSessionVisible(bool visible)
