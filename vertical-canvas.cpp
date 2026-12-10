@@ -1822,6 +1822,15 @@ CanvasDock::~CanvasDock()
 	}
 	obs_source_release(transitionAudioWrapper);
 	transitionAudioWrapper = nullptr;
+
+	// Each session owns three auxiliary OBS docks. Remove their wrappers before
+	// the CanvasDock is destroyed so they cannot outlive their CanvasDock pointer.
+	const auto scenesDockId = QStringLiteral("MultiOutputCanvasDockScenes_%1").arg(sessionId).toUtf8();
+	const auto sourcesDockId = QStringLiteral("MultiOutputCanvasDockSources_%1").arg(sessionId).toUtf8();
+	const auto transitionsDockId = QStringLiteral("MultiOutputCanvasDockTransitions_%1").arg(sessionId).toUtf8();
+	obs_frontend_remove_dock(scenesDockId.constData());
+	obs_frontend_remove_dock(sourcesDockId.constData());
+	obs_frontend_remove_dock(transitionsDockId.constData());
 	sourcesDock = nullptr;
 	scenesDock = nullptr;
 	transitionsDock = nullptr;
