@@ -100,6 +100,7 @@ private:
 	bool preview_disabled = false;
 	bool sessionVisible = false;
 	int audioMixerIndex = -1;
+	bool audioRoutingValid = true;
 	bool downstreamKeyerRegistered = false;
 	QFrame *previewDisabledWidget;
 	QPushButton *configButton;
