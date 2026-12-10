@@ -5884,12 +5884,14 @@ void CanvasDock::StartRecord()
 	} else {
 		obs_output_t *output = obs_frontend_get_recording_output();
 		if (!output) {
-			obs_output_t *replay_output = obs_frontend_get_replay_buffer_output();
-			if (!replay_output) {
-				ShowNoReplayOutputError();
-				return;
-			}
-			obs_output_release(replay_output);
+			output = obs_frontend_get_replay_buffer_output();
+		}
+		if (!output) {
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] No recording or replay profile output is available for session %s",
+					 sessionId.toUtf8().constData());
+			ShowNoReplayOutputError();
+			return;
 		}
 		if (!recordOutput || strcmp(obs_output_get_id(recordOutput), obs_output_get_id(output)) != 0) {
 			auto old_enc = obs_output_get_video_encoder(recordOutput);
@@ -6646,8 +6648,18 @@ obs_encoder_t *CanvasDock::GetRecordVideoEncoder()
 			video_encoder = obs_encoder_get_ref(re);
 		}
 	}
+	if (!video_encoder && enc_id) {
+		const QString encoderName = QStringLiteral("multi_output_record_video_%1").arg(sessionId);
+		const QByteArray encoderNameUtf8 = encoderName.toUtf8();
+		video_encoder = obs_video_encoder_create(enc_id, encoderNameUtf8.constData(), nullptr, nullptr);
+	}
 	if (!video_encoder) {
-		video_encoder = obs_video_encoder_create(enc_id, "vertical_canvas_record_video_encoder", nullptr, nullptr);
+		if (settings) {
+			obs_data_release(settings);
+		}
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Could not create recording video encoder for session %s (encoder id: %s)",
+				 sessionId.toUtf8().constData(), enc_id ? enc_id : "(null)");
+		return nullptr;
 	}
 
 	if (settings) {
@@ -6656,25 +6668,40 @@ obs_encoder_t *CanvasDock::GetRecordVideoEncoder()
 	}
 
 	if (!record_advanced_settings) {
-		obs_output_t *main_output = obs_frontend_get_replay_buffer_output();
-		if (!main_output) {
-			main_output = obs_frontend_get_recording_output();
+		// Copy settings only from a valid profile encoder. The profile output is
+		// inspected read-only; it is never started or stopped by this plugin.
+		obs_output_t *profileOutput = obs_frontend_get_replay_buffer_output();
+		if (!profileOutput) {
+			profileOutput = obs_frontend_get_recording_output();
 		}
-		auto enc = obs_output_get_video_encoder(main_output);
-		obs_output_release(main_output);
-		obs_data_t *d = obs_encoder_get_settings(enc);
-		obs_encoder_update(video_encoder, d);
-		if (!recordVideoBitrate) {
-			recordVideoBitrate = (uint32_t)obs_data_get_int(d, "bitrate");
-		} else {
-			auto s = obs_encoder_get_settings(video_encoder);
-			if (recordVideoBitrate != obs_data_get_int(s, "bitrate")) {
-				obs_data_set_int(s, "bitrate", recordVideoBitrate);
-				obs_encoder_update(video_encoder, nullptr);
+		obs_encoder_t *profileEncoder = profileOutput ? obs_output_get_video_encoder(profileOutput) : nullptr;
+		if (profileOutput) {
+			obs_output_release(profileOutput);
+		}
+		if (profileEncoder) {
+			obs_data_t *profileSettings = obs_encoder_get_settings(profileEncoder);
+			if (profileSettings) {
+				obs_encoder_update(video_encoder, profileSettings);
+				if (!recordVideoBitrate) {
+					recordVideoBitrate = (uint32_t)obs_data_get_int(profileSettings, "bitrate");
+				} else {
+					obs_data_t *currentSettings = obs_encoder_get_settings(video_encoder);
+					if (currentSettings && recordVideoBitrate != obs_data_get_int(currentSettings, "bitrate")) {
+						obs_data_set_int(currentSettings, "bitrate", recordVideoBitrate);
+						obs_encoder_update(video_encoder, currentSettings);
+					}
+					if (currentSettings) {
+						obs_data_release(currentSettings);
+					}
+				}
+				obs_data_release(profileSettings);
 			}
-			obs_data_release(s);
+			obs_encoder_release(profileEncoder);
+		} else {
+			multi_output_log(LOG_WARNING,
+					 "[Multi-Output Canvas] No active profile video encoder is available; using the session encoder defaults for session %s",
+					 sessionId.toUtf8().constData());
 		}
-		obs_data_release(d);
 	}
 	if (!video_output_stopped(obs_canvas_get_video(canvas))) {
 		switch (video_output_get_format(obs_canvas_get_video(canvas))) {
