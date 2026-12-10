@@ -5540,13 +5540,14 @@ void CanvasDock::StartVirtualCam()
 			multiCanvas = nullptr;
 		}
 		if (!multiCanvas) {
-			multiCanvas = obs_get_canvas_by_name("multiCanvas");
+			const auto compositeCanvasName = GetCompositeCanvasName().toUtf8();
+			multiCanvas = obs_get_canvas_by_name(compositeCanvasName.constData());
 			if (multiCanvas && obs_canvas_removed(multiCanvas)) {
 				obs_canvas_release(multiCanvas);
 				multiCanvas = nullptr;
 			}
 			if (!multiCanvas) {
-				multiCanvas = obs_canvas_create("multiCanvas", nullptr, DEVICE);
+				multiCanvas = obs_canvas_create(compositeCanvasName.constData(), nullptr, DEVICE);
 			}
 		}
 		started_canvas = multiCanvas;
