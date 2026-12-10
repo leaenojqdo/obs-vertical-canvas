@@ -454,7 +454,6 @@ public:
 	CanvasDock(obs_data_t *settings, QWidget *parent = nullptr);
 	~CanvasDock();
 	QString GetDockId() const { return QStringLiteral("MultiOutputCanvasDock_%1").arg(sessionId); }
-	QString GetAuxDockId(const QString &name) const { return QStringLiteral("MultiOutputCanvasDock%1_%2").arg(name, sessionId); }
 	QString GetSessionId() const { return sessionId; }
 	QString GetSessionName() const { return sessionName; }
 	QString GetCanvasName() const { return canvasName; }
