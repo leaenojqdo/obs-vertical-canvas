@@ -2,6 +2,24 @@
 
 The current fork is an experimental build. Install it alongside the original Aitum Vertical plugin; its package name, OBS module ID, manifest ID, private source IDs, canvas names, dock ID, and hotkey IDs are namespaced separately.
 
+## Diagnostic logs
+
+The plugin writes its own detailed log to:
+
+`~/Downloads/Multi-Output Canvas/logs/`
+
+Each OBS launch gets a timestamped `multi-output-canvas-*.log` file. The plugin also continues writing to the normal OBS log. If the Downloads folder cannot be created or written, it falls back to the plugin's application-data directory. Only the ten newest plugin logs are retained; each file is rotated at approximately 4 MiB, and file permissions are restricted to the current user where supported.
+
+The log records plugin startup, session creation, recording/stream/replay events, output errors, close requests, delayed shutdowns, and resource-release decisions. It does not intentionally record stream keys or credentials. Scene/source names and local file paths may appear in diagnostic messages, so inspect the file before sharing it publicly.
+
+If OBS or the plugin fails, preserve the newest plugin log and the matching OBS log from the same launch. Note the action immediately before the failure and whether OBS itself remained responsive.
+
+## Current safety limitations
+
+- Per-session virtual camera is intentionally disabled in this experimental build. OBS exposes a frontend-global virtual-camera output, so the plugin must not start or stop it on behalf of an individual production.
+- Recording/replay audio encoders are now created per session without starting/stopping OBS's global recording or replay outputs to discover encoder settings. Their input still uses OBS's global program audio mix; independent audio buses are not implemented.
+- Closing a production keeps it alive if outputs remain active. After 30 seconds, the tab is marked as timed out and remains retained while shutdown is retried; it is never force-destroyed just to make the tab disappear.
+
 ## Before testing
 
 - Keep the original Aitum Vertical package installed.
