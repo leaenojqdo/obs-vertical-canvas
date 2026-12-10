@@ -7970,6 +7970,31 @@ void CanvasDock::ApplySessionAudioMixers()
 	}
 	SessionAudioMixerContext context = {};
 	context.mixerMask = 1u << audioMixerIndex;
+
+	// The canvas enumerator exposes scene roots, but the active transition is
+	// the actual source attached to the canvas channel. Route it explicitly as
+	// well; otherwise its default all-mixer mask can leak the session's mixed
+	// audio into other session buses.
+	obs_source_t *outputSource = obs_weak_source_get_source(source);
+	if (outputSource && (obs_source_get_output_flags(outputSource) & OBS_SOURCE_AUDIO)) {
+		const uint32_t previousMask = obs_source_get_audio_mixers(outputSource);
+		obs_source_set_audio_mixers(outputSource, context.mixerMask);
+		const uint32_t appliedMask = obs_source_get_audio_mixers(outputSource);
+		if (appliedMask != context.mixerMask) {
+			context.mismatchedSources++;
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] Session output transition '%s' (%s @%p) mixer mask mismatch: previous=0x%02x expected=0x%02x actual=0x%02x",
+					 obs_source_get_name(outputSource), obs_source_get_id(outputSource),
+					 (void *)outputSource, previousMask, context.mixerMask, appliedMask);
+		} else {
+			multi_output_log(LOG_INFO,
+					 "[Multi-Output Canvas] Session output transition '%s' (%s @%p) routed to mixer %d",
+					 obs_source_get_name(outputSource), obs_source_get_id(outputSource),
+					 (void *)outputSource, audioMixerIndex + 1);
+		}
+	}
+	obs_source_release(outputSource);
+
 	obs_canvas_enum_scenes(canvas, apply_session_audio_mixers_to_canvas, &context);
 	multi_output_log(context.mismatchedSources ? LOG_ERROR : LOG_INFO,
 			 "[Multi-Output Canvas] Audio routing audit: %zu source references across %zu scenes; %zu mask mismatches; mixer %d (mask 0x%02x); session %s",
