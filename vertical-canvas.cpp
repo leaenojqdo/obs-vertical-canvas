@@ -1,15 +1,22 @@
 #include "vertical-canvas.hpp"
+#include "diagnostic-log.hpp"
 
+
+#include <algorithm>
 #include <list>
 
 #include "version.h"
 
+#define MULTI_OUTPUT_CANVAS_DISABLE_UPSTREAM_UPDATE_CHECK 1
+
 #include <obs-frontend-api.h>
 #include <obs-module.h>
 #include <QDesktopServices>
+#include <QDateTime>
 
 #include <QGuiApplication>
 #include <QLineEdit>
+#include <QInputDialog>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenu>
@@ -19,7 +26,14 @@
 #include <QPushButton>
 #include <QTimer>
 #include <QToolBar>
+#include <QToolButton>
+#include <QSplitter>
+#include <QTabWidget>
+#include <QTabBar>
+#include <QUuid>
 #include <QWidgetAction>
+
+static QTabWidget *sessionTabs = nullptr;
 
 #include "audio-wrapper-source.h"
 #include "config-dialog.hpp"
@@ -45,7 +59,7 @@ extern "C" {
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_AUTHOR("Aitum");
-OBS_MODULE_USE_DEFAULT_LOCALE("vertical-canvas", "en-US")
+OBS_MODULE_USE_DEFAULT_LOCALE("multi-output-canvas", "en-US")
 
 #define HANDLE_RADIUS 4.0f
 #define HANDLE_SEL_RADIUS (HANDLE_RADIUS * 1.5f)
@@ -53,17 +67,15 @@ OBS_MODULE_USE_DEFAULT_LOCALE("vertical-canvas", "en-US")
 
 #define SPACER_LABEL_MARGIN 6.0f
 
-#define CANVAS_NAME "Aitum Vertical"
-
 inline std::list<CanvasDock *> canvas_docks;
 
 void clear_canvas_docks()
 {
-	while (!canvas_docks.empty()) {
-		auto it = canvas_docks.front();
-		canvas_docks.pop_front();
-		obs_frontend_remove_dock(it->parentWidget()->objectName().toUtf8().constData());
+	if (sessionTabs) {
+		obs_frontend_remove_dock("MultiOutputCanvasDock");
+		sessionTabs = nullptr;
 	}
+	canvas_docks.clear();
 }
 
 static void ensure_directory(char *path)
@@ -91,9 +103,6 @@ static void ensure_directory(char *path)
 
 static void save_canvas()
 {
-	if (canvas_docks.empty()) {
-		return;
-	}
 	char *path = obs_module_config_path("config.json");
 	if (!path) {
 		return;
@@ -102,20 +111,33 @@ static void save_canvas()
 	obs_data_t *config = obs_data_create_from_json_file_safe(path, "bak");
 	if (!config) {
 		config = obs_data_create();
-		blog(LOG_INFO, "[Vertical Canvas] New configuration file");
+		multi_output_log(LOG_INFO, "[Multi-Output Canvas] New configuration file");
 	}
 	const auto canvas = obs_data_array_create();
-	for (const auto &it : canvas_docks) {
-		obs_data_t *s = it->SaveSettings();
-		obs_data_array_push_back(canvas, s);
-		obs_data_release(s);
+	if (sessionTabs) {
+		// Persist the visual tab order, not the order in which sessions were created.
+		for (int i = 0; i < sessionTabs->count(); i++) {
+			auto dock = qobject_cast<CanvasDock *>(sessionTabs->widget(i));
+			if (!dock) {
+				continue;
+			}
+			obs_data_t *s = dock->SaveSettings();
+			obs_data_array_push_back(canvas, s);
+			obs_data_release(s);
+		}
+	} else {
+		for (const auto &it : canvas_docks) {
+			obs_data_t *s = it->SaveSettings();
+			obs_data_array_push_back(canvas, s);
+			obs_data_release(s);
+		}
 	}
 	obs_data_set_array(config, "canvas", canvas);
 	obs_data_array_release(canvas);
 	if (obs_data_save_json_safe(config, path, "tmp", "bak")) {
-		blog(LOG_INFO, "[Vertical Canvas] Saved settings");
+		multi_output_log(LOG_INFO, "[Multi-Output Canvas] Saved settings");
 	} else {
-		blog(LOG_ERROR, "[Vertical Canvas] Failed saving settings");
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed saving settings");
 	}
 	obs_data_release(config);
 	bfree(path);
@@ -372,6 +394,114 @@ static void switch_scene(void *data, calldata_t *cd)
 	}
 }
 
+
+static CanvasDock *find_canvas_dock_by_session_id(const char *session_id)
+{
+	if (!session_id || !*session_id) {
+		return nullptr;
+	}
+	const QString requested_id = QString::fromUtf8(session_id);
+	for (const auto &it : canvas_docks) {
+		if (it && it->GetSessionId() == requested_id) {
+			return it;
+		}
+	}
+	return nullptr;
+}
+
+static void get_video_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		calldata_set_ptr(cd, "video", dock->GetVideo());
+	}
+}
+
+static void get_stream_settings_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		dock->DisableStreamSettings();
+		calldata_set_ptr(cd, "outputs", dock->SaveStreamOutputs());
+	}
+}
+
+static void set_stream_settings_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	auto outputs = static_cast<obs_data_array_t *>(calldata_ptr(cd, "outputs"));
+	if (dock && outputs) {
+		dock->DisableStreamSettings();
+		dock->LoadStreamOutputs(outputs);
+		dock->UpdateMulti();
+	}
+}
+
+static void get_stream_output_by_session_id(void *, calldata_t *cd)
+{
+	const char *name = calldata_string(cd, "name");
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock && name && *name) {
+		calldata_set_ptr(cd, "output", dock->GetStreamOutput(name));
+	}
+}
+
+static void start_stream_output_by_session_id(void *, calldata_t *cd)
+{
+	const char *name = calldata_string(cd, "name");
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock && name && *name) {
+		dock->StartStreamOutput(name);
+	}
+}
+
+static void stop_stream_output_by_session_id(void *, calldata_t *cd)
+{
+	const char *name = calldata_string(cd, "name");
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock && name && *name) {
+		dock->StopStreamOutput(name);
+	}
+}
+
+static void add_chapter_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (!dock) {
+		return;
+	}
+	auto output = dock->GetRecordOutput();
+	if (!output) {
+		return;
+	}
+	auto ph = obs_output_get_proc_handler(output);
+	const char *chapter_name = calldata_string(cd, "chapter_name");
+	if (ph && chapter_name && *chapter_name) {
+		calldata_t chapter_data = {0};
+		calldata_set_string(&chapter_data, "chapter_name", chapter_name);
+		proc_handler_call(ph, "add_chapter", &chapter_data);
+		calldata_free(&chapter_data);
+	}
+	obs_output_release(output);
+}
+
+static void get_scene_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		calldata_set_string(cd, "scene", dock->GetScene().toUtf8().constData());
+	}
+}
+
+static void switch_scene_by_session_id(void *, calldata_t *cd)
+{
+	auto dock = find_canvas_dock_by_session_id(calldata_string(cd, "session_id"));
+	if (dock) {
+		const QString scene_name = QString::fromUtf8(calldata_string(cd, "scene"));
+		QMetaObject::invokeMethod(dock, "SwitchScene", Q_ARG(QString, scene_name));
+	}
+}
+
 obs_websocket_vendor vendor = nullptr;
 
 void vendor_request_version(obs_data_t *request_data, obs_data_t *response_data, void *)
@@ -620,6 +750,7 @@ void vendor_request_unpause_recording(obs_data_t *request_data, obs_data_t *resp
 
 update_info_t *version_update_info = nullptr;
 
+#ifndef MULTI_OUTPUT_CANVAS_DISABLE_UPSTREAM_UPDATE_CHECK
 bool version_info_downloaded(void *param, struct file_download_data *file)
 {
 	UNUSED_PARAMETER(param);
@@ -635,39 +766,133 @@ bool version_info_downloaded(void *param, struct file_download_data *file)
 	}
 	return true;
 }
+#endif
 
 bool obs_module_load(void)
 {
 	if (obs_get_module("aitum-stream-suite")) {
-		blog(LOG_ERROR, "[Vertical Canvas] Aitum Stream Suite detected, please uninstall it to use Vertical Canvas.");
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Aitum Stream Suite detected, please uninstall it to use Vertical Canvas.");
 		return false;
 	}
 
-	blog(LOG_INFO, "[Vertical Canvas] loaded version %s", PROJECT_VERSION);
+	multi_output_log(LOG_INFO, "[Multi-Output Canvas] loaded version %s (Qt %s)", PROJECT_VERSION, qVersion());
 	obs_frontend_add_event_callback(frontend_event, nullptr);
 
 	obs_register_source(&audio_wrapper_source);
 	obs_register_source(&multi_canvas_source);
 
 	auto ph = obs_get_proc_handler();
-	proc_handler_add(ph, "void aitum_vertical_get_video(in int width, in int height, out ptr video)", get_video, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_get_stream_settings(in int width, in int height, out ptr outputs)",
-			 get_stream_settings, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_set_stream_settings(in int width, in int height, in ptr outputs)",
-			 set_stream_settings, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_get_stream_output(in int width, in int height, in string name, out ptr output)",
-			 get_stream_output, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_start_stream_output(in int width, in int height, in string name)",
-			 start_stream_output, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_stop_stream_output(in int width, in int height, in string name)",
-			 stop_stream_output, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_add_chapter(in int width, in int height, in string chapter_name)", add_chapter,
-			 nullptr);
-	proc_handler_add(ph, "void aitum_vertical_get_scene(in int width, in int height, out string scene)", get_scene, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_switch_scene(in int width, in int height, in string scene)", switch_scene,
-			 nullptr);
+	// UUID-addressed API: unlike the legacy width/height API, this remains unambiguous
+	// when multiple production sessions use the same canvas dimensions.
+	proc_handler_add(ph, "void aitum_multi_output_get_video(in string session_id, out ptr video)",
+			 get_video_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_get_stream_settings(in string session_id, out ptr outputs)",
+			 get_stream_settings_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_set_stream_settings(in string session_id, in ptr outputs)",
+			 set_stream_settings_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_get_stream_output(in string session_id, in string name, out ptr output)",
+			 get_stream_output_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_start_stream_output(in string session_id, in string name)",
+			 start_stream_output_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_stop_stream_output(in string session_id, in string name)",
+			 stop_stream_output_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_add_chapter(in string session_id, in string chapter_name)",
+			 add_chapter_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_get_scene(in string session_id, out string scene)",
+			 get_scene_by_session_id, nullptr);
+	proc_handler_add(ph, "void aitum_multi_output_switch_scene(in string session_id, in string scene)",
+			 switch_scene_by_session_id, nullptr);
 
 	return true;
+}
+
+static void remove_session_tab(CanvasDock *dock)
+{
+	if (!sessionTabs || !dock) {
+		return;
+	}
+	const int index = sessionTabs->indexOf(dock);
+	if (index < 0) {
+		return;
+	}
+	sessionTabs->removeTab(index);
+	canvas_docks.remove(dock);
+	dock->deleteLater();
+	save_canvas();
+}
+
+static void close_session_tab(int index)
+{
+	if (!sessionTabs || index < 0 || index >= sessionTabs->count()) {
+		return;
+	}
+	auto dock = qobject_cast<CanvasDock *>(sessionTabs->widget(index));
+	if (!dock || dock->IsClosingForRemoval()) {
+		return;
+	}
+	if (dock->HasActiveOutputs()) {
+		const auto result = QMessageBox::question(
+			sessionTabs, QString::fromUtf8(obs_module_text("CloseProduction")),
+			QString::fromUtf8(obs_module_text("CloseProductionActive")),
+			QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+		if (result != QMessageBox::Yes) {
+			return;
+		}
+	}
+
+	multi_output_log(LOG_INFO, "[Multi-Output Canvas] Close requested for session %s; active_outputs=%s",
+			 dock->GetSessionId().toUtf8().constData(), dock->HasActiveOutputs() ? "yes" : "no");
+	dock->RequestStopForClose();
+	sessionTabs->setTabText(index, dock->GetSessionName() + " (" +
+					QString::fromUtf8(obs_module_text("StoppingProduction")) + ")");
+
+	auto timer = new QTimer(sessionTabs);
+	timer->setInterval(100);
+	const qint64 closeStartedAt = QDateTime::currentMSecsSinceEpoch();
+	QObject::connect(timer, &QTimer::timeout, sessionTabs, [timer, dock, closeStartedAt, timeoutLogged = false]() mutable {
+		if (dock->HasActiveOutputs()) {
+			if (!timeoutLogged && QDateTime::currentMSecsSinceEpoch() - closeStartedAt >= 30000) {
+				timeoutLogged = true;
+				const int currentIndex = sessionTabs ? sessionTabs->indexOf(dock) : -1;
+				if (currentIndex >= 0) {
+					sessionTabs->setTabText(currentIndex, dock->GetSessionName() +
+						QStringLiteral(" (stop timed out; still active)"));
+				}
+				multi_output_log(LOG_ERROR,
+						 "[Multi-Output Canvas] Session %s is still active 30 seconds after close was requested; keeping it alive and retrying rather than releasing resources",
+						 dock->GetSessionId().toUtf8().constData());
+			}
+			return;
+		}
+		timer->stop();
+		// The OBS output-stop callbacks queue their final UI updates. Queue this
+		// destruction check behind those updates before releasing the session.
+		QMetaObject::invokeMethod(sessionTabs, [timer, dock] {
+			if (dock->HasActiveOutputs()) {
+				timer->start();
+				return;
+			}
+			timer->deleteLater();
+			multi_output_log(LOG_INFO, "[Multi-Output Canvas] All outputs stopped; releasing production session %s",
+					 dock->GetSessionId().toUtf8().constData());
+			remove_session_tab(dock);
+		}, Qt::QueuedConnection);
+	});
+	timer->start();
+}
+
+static CanvasDock *add_session_tab(obs_data_t *settings = nullptr, bool activate = true)
+{
+	if (!sessionTabs) {
+		return nullptr;
+	}
+	auto dock = new CanvasDock(settings, sessionTabs);
+	canvas_docks.push_back(dock);
+	const int index = sessionTabs->addTab(dock, dock->GetSessionName());
+	if (activate) {
+		sessionTabs->setCurrentIndex(index);
+	}
+	return dock;
 }
 
 void obs_module_post_load(void)
@@ -677,77 +902,116 @@ void obs_module_post_load(void)
 	bfree(path);
 	if (!config) {
 		config = obs_data_create();
-		blog(LOG_WARNING, "[Vertical Canvas] No configuration file loaded");
+		multi_output_log(LOG_WARNING, "[Multi-Output Canvas] No configuration file loaded");
 	} else {
-		blog(LOG_INFO, "[Vertical Canvas] Loaded configuration file");
+		multi_output_log(LOG_INFO, "[Multi-Output Canvas] Loaded configuration file");
 	}
 
-	const auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	// The original Aitum Vertical plugin may be installed alongside this fork.
+	// Register its legacy aliases only when it is absent, otherwise both modules
+	// would publish the same global procedure names.
+	if (!obs_get_module("vertical-canvas")) {
+		auto ph = obs_get_proc_handler();
+		proc_handler_add(ph, "void aitum_vertical_get_video(in int width, in int height, out ptr video)", get_video, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_get_stream_settings(in int width, in int height, out ptr outputs)",
+				 get_stream_settings, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_set_stream_settings(in int width, in int height, in ptr outputs)",
+				 set_stream_settings, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_get_stream_output(in int width, in int height, in string name, out ptr output)",
+				 get_stream_output, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_start_stream_output(in int width, in int height, in string name)",
+				 start_stream_output, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_stop_stream_output(in int width, in int height, in string name)",
+				 stop_stream_output, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_add_chapter(in int width, in int height, in string chapter_name)",
+				 add_chapter, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_get_scene(in int width, in int height, out string scene)", get_scene,
+				 nullptr);
+		proc_handler_add(ph, "void aitum_vertical_switch_scene(in int width, in int height, in string scene)",
+				 switch_scene, nullptr);
+	} else {
+		multi_output_log(LOG_INFO, "[Multi-Output Canvas] Aitum Vertical detected; skipping legacy procedure aliases to avoid conflicts.");
+	}
+
+	const auto mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
 	auto canvas = obs_data_get_array(config, "canvas");
 	obs_data_release(config);
 	if (!canvas) {
 		canvas = obs_data_array_create();
-		blog(LOG_WARNING, "[Vertical Canvas] no canvas found in configuration");
+		multi_output_log(LOG_WARNING, "[Multi-Output Canvas] No production sessions found in configuration");
 	}
+
+	sessionTabs = new QTabWidget(mainWindow);
+	sessionTabs->setDocumentMode(true);
+	sessionTabs->setMovable(true);
+	sessionTabs->setTabsClosable(true);
+	QObject::connect(sessionTabs, &QTabWidget::tabCloseRequested, sessionTabs, close_session_tab);
+	QObject::connect(sessionTabs->tabBar(), &QTabBar::tabBarDoubleClicked, sessionTabs, [](int index) {
+		if (index < 0) {
+			return;
+		}
+		auto dock = qobject_cast<CanvasDock *>(sessionTabs->widget(index));
+		if (!dock || dock->IsClosingForRemoval()) {
+			return;
+		}
+		bool accepted = false;
+		const auto name = QInputDialog::getText(
+			sessionTabs, QString::fromUtf8(obs_module_text("RenameProduction")),
+			QString::fromUtf8(obs_module_text("ProductionName")), QLineEdit::Normal,
+			dock->GetSessionName(), &accepted).trimmed();
+		if (!accepted || name.isEmpty()) {
+			return;
+		}
+		dock->SetSessionName(name);
+		sessionTabs->setTabText(index, name);
+		save_canvas();
+	});
+	QObject::connect(sessionTabs, &QTabWidget::currentChanged, sessionTabs, [](int index) {
+		auto activeDock = index >= 0 ? qobject_cast<CanvasDock *>(sessionTabs->widget(index)) : nullptr;
+		for (const auto &dock : canvas_docks) {
+			dock->SetSessionVisible(dock == activeDock);
+		}
+	});
+
 	const auto count = obs_data_array_count(canvas);
 	if (!count) {
-		const auto canvasDock = new CanvasDock(nullptr, main_window);
-		const QString title = QString::fromUtf8(obs_module_text("Vertical"));
-		const auto name = "VerticalCanvasDock";
-		obs_frontend_add_dock_by_id(name, title.toUtf8().constData(), canvasDock);
-		canvas_docks.push_back(canvasDock);
-		blog(LOG_INFO, "[Vertical Canvas] New Canvas created");
+		add_session_tab();
+		multi_output_log(LOG_INFO, "[Multi-Output Canvas] Created default production session");
 	} else {
 		for (size_t i = 0; i < count; i++) {
 			const auto item = obs_data_array_item(canvas, i);
-			const auto canvasDock = new CanvasDock(item, main_window);
-			const QString title = QString::fromUtf8(obs_module_text("Vertical"));
-			const auto name = "VerticalCanvasDock";
-			obs_frontend_add_dock_by_id(name, title.toUtf8().constData(), canvasDock);
+			// Restore all tabs without activating each one in turn. The first
+			// tab becomes current automatically; activating every restored tab
+			// would repeatedly start and tear down its preview during startup.
+			add_session_tab(item, false);
 			obs_data_release(item);
-			canvas_docks.push_back(canvasDock);
 		}
 	}
 	obs_data_array_release(canvas);
 
-	std::string url = "https://api.aitum.tv/plugin/vertical?version=" PROJECT_VERSION;
-	const char *pguid = config_get_string(obs_frontend_get_app_config(), "General", "InstallGUID");
-	if (pguid) {
-		url += "&uuid=";
-		url += pguid;
+	auto activeDock = qobject_cast<CanvasDock *>(sessionTabs->currentWidget());
+	for (const auto &dock : canvas_docks) {
+		dock->SetSessionVisible(dock == activeDock);
 	}
 
-	version_update_info = update_info_create_single("[Vertical Canvas]", "OBS", url.c_str(), version_info_downloaded, nullptr);
+	auto addButton = new QToolButton(sessionTabs);
+	addButton->setText("+");
+	addButton->setToolTip(QString::fromUtf8(obs_module_text("AddProduction")));
+	addButton->setAutoRaise(true);
+	sessionTabs->setCornerWidget(addButton, Qt::TopRightCorner);
+	QObject::connect(addButton, &QToolButton::clicked, sessionTabs, [] {
+		add_session_tab();
+		save_canvas();
+	});
 
-	if (!vendor) {
-		vendor = obs_websocket_register_vendor("aitum-vertical-canvas");
+	const auto title = QString::fromUtf8(obs_module_text("Vertical"));
+	if (!obs_frontend_add_dock_by_id("MultiOutputCanvasDock", title.toUtf8().constData(), sessionTabs)) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to register the production manager dock");
+		delete sessionTabs;
+		sessionTabs = nullptr;
+		canvas_docks.clear();
 	}
-	if (!vendor) {
-		return;
-	}
-	obs_websocket_vendor_register_request(vendor, "version", vendor_request_version, nullptr);
-	obs_websocket_vendor_register_request(vendor, "switch_scene", vendor_request_switch_scene, nullptr);
-	obs_websocket_vendor_register_request(vendor, "current_scene", vendor_request_current_scene, nullptr);
-	obs_websocket_vendor_register_request(vendor, "get_scenes", vendor_request_get_scenes, nullptr);
-	obs_websocket_vendor_register_request(vendor, "status", vendor_request_status, nullptr);
-	obs_websocket_vendor_register_request(vendor, "start_streaming", vendor_request_invoke, (void *)"StartStream");
-	obs_websocket_vendor_register_request(vendor, "stop_streaming", vendor_request_invoke, (void *)"StopStream");
-	obs_websocket_vendor_register_request(vendor, "toggle_streaming", vendor_request_invoke, (void *)"StreamButtonClicked");
-	obs_websocket_vendor_register_request(vendor, "start_recording", vendor_request_invoke, (void *)"StartRecord");
-	obs_websocket_vendor_register_request(vendor, "stop_recording", vendor_request_invoke, (void *)"StopRecord");
-	obs_websocket_vendor_register_request(vendor, "toggle_recording", vendor_request_invoke, (void *)"RecordButtonClicked");
-	obs_websocket_vendor_register_request(vendor, "start_backtrack", vendor_request_invoke, (void *)"StartReplayBuffer");
-	obs_websocket_vendor_register_request(vendor, "stop_backtrack", vendor_request_invoke, (void *)"StopReplayBuffer");
-	obs_websocket_vendor_register_request(vendor, "save_backtrack", vendor_request_save_replay, nullptr);
-	obs_websocket_vendor_register_request(vendor, "start_virtual_camera", vendor_request_invoke, (void *)"StartVirtualCam");
-	obs_websocket_vendor_register_request(vendor, "stop_virtual_camera", vendor_request_invoke, (void *)"StopVirtualCam");
-	obs_websocket_vendor_register_request(vendor, "update_stream_key", vendor_request_update_stream_key, nullptr);
-	obs_websocket_vendor_register_request(vendor, "update_stream_server", vendor_request_update_stream_server, nullptr);
-	obs_websocket_vendor_register_request(vendor, "add_chapter", vendor_request_add_chapter, nullptr);
-	obs_websocket_vendor_register_request(vendor, "pause_recording", vendor_request_pause_recording, nullptr);
-	obs_websocket_vendor_register_request(vendor, "unpause_recording", vendor_request_unpause_recording, nullptr);
 }
-
 void obs_module_unload(void)
 {
 	if (vendor && obs_get_module("obs-websocket")) {
@@ -947,6 +1211,9 @@ bool CanvasDock::HasScene(QString sceneName) const
 
 void CanvasDock::CheckReplayBuffer(bool start)
 {
+	if (closingForRemoval) {
+		return;
+	}
 	if (replayAlwaysOn) {
 		StartReplayBuffer();
 		return;
@@ -1022,6 +1289,23 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		obs_data_set_bool(settings, "backtrack", true);
 		first_time = true;
 	}
+	sessionId = QString::fromUtf8(obs_data_get_string(settings, "session_id"));
+	const bool duplicateSessionId =
+		!sessionId.isEmpty() &&
+		std::any_of(canvas_docks.begin(), canvas_docks.end(),
+			    [this](const CanvasDock *dock) { return dock && dock->GetSessionId() == sessionId; });
+	if (QUuid::fromString(sessionId).isNull() || duplicateSessionId) {
+		sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	}
+	canvasName = QStringLiteral("Multi Output Canvas %1").arg(sessionId);
+	sessionName = QString::fromUtf8(obs_data_get_string(settings, "session_name"));
+	if (sessionName.trimmed().isEmpty()) {
+		int sessionNumber = 1;
+		do {
+			sessionName = QString::fromUtf8(obs_module_text("DefaultSessionName")).arg(sessionNumber++);
+		} while (std::any_of(canvas_docks.begin(), canvas_docks.end(),
+				    [this](const CanvasDock *dock) { return dock && dock->GetSessionName() == sessionName; }));
+	}
 	partnerBlockTime = (time_t)obs_data_get_int(settings, "partner_block");
 	canvas_width = (uint32_t)obs_data_get_int(settings, "width");
 	if ((canvas_width & 1) == 1) {
@@ -1065,7 +1349,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		ss.stream_server = obs_data_get_string(settings, "stream_server");
 		ss.stream_key = obs_data_get_string(settings, "stream_key");
 		bool whip = strstr(ss.stream_server.c_str(), "whip") != nullptr;
-		ss.service = obs_service_create(whip ? "whip_custom" : "rtmp_custom", "vertical_canvas_stream_service_0", nullptr,
+		const std::string serviceName =
+			"multi_output_stream_service_" + sessionId.left(8).toStdString() + "_0";
+		ss.service = obs_service_create(whip ? "whip_custom" : "rtmp_custom", serviceName.c_str(), nullptr,
 						nullptr);
 		streamOutputs.push_back(ss);
 	}
@@ -1152,11 +1438,11 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 
 	setObjectName(QStringLiteral("contextContainer"));
 	setContentsMargins(0, 0, 0, 0);
-	setLayout(mainLayout);
 
 	const QString title = QString::fromUtf8(obs_module_text("Vertical"));
 
-	const QString replayName = title + " " + QString::fromUtf8(obs_module_text("Backtrack"));
+	const QString replayName = title + " " + QString::fromUtf8(obs_module_text("Backtrack")) +
+				  QStringLiteral(" [%1]").arg(sessionId.left(8));
 	auto hotkeyData = obs_data_get_obj(settings, "backtrack_hotkeys");
 	replayOutput = obs_output_create("replay_buffer", replayName.toUtf8().constData(), nullptr, hotkeyData);
 	obs_data_release(hotkeyData);
@@ -1166,20 +1452,10 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	if (obs_data_get_bool(settings, "scenes_row")) {
 		CreateScenesRow();
 	}
-	scenesDock = new CanvasScenesDock(this, parent);
+	scenesDock = new CanvasScenesDock(this, this);
 	scenesDock->SetGridMode(obs_data_get_bool(settings, "grid_mode"));
-
-	const auto scenesName = "VerticalCanvasDockScenes";
-	const auto scenesTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Scenes"));
-	obs_frontend_add_dock_by_id(scenesName, scenesTitle.toUtf8().constData(), scenesDock);
-	sourcesDock = new CanvasSourcesDock(this, parent);
-	const auto sourcesName = "VerticalCanvasDockSources";
-	const auto sourcesTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Sources"));
-	obs_frontend_add_dock_by_id(sourcesName, sourcesTitle.toUtf8().constData(), sourcesDock);
-	transitionsDock = new CanvasTransitionsDock(this, parent);
-	const auto transitionsName = "VerticalCanvasDockTransitions";
-	const auto transitionsTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.SceneTransitions"));
-	obs_frontend_add_dock_by_id(transitionsName, transitionsTitle.toUtf8().constData(), transitionsDock);
+	sourcesDock = new CanvasSourcesDock(this, this);
+	transitionsDock = new CanvasTransitionsDock(this, this);
 	preview->setObjectName(QStringLiteral("preview"));
 	preview->setMinimumSize(QSize(24, 24));
 	QSizePolicy sizePolicy1(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -1197,7 +1473,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	};
 	preview->show();
 	connect(preview, &OBSQTDisplay::DisplayCreated, addDrawCallback);
-	obs_display_set_enabled(preview->GetDisplay(), !preview_disabled);
+	obs_display_set_enabled(preview->GetDisplay(), false);
 
 	auto addNudge = [this](const QKeySequence &seq, MoveDir direction, int distance) {
 		QAction *nudge = new QAction(preview);
@@ -1239,7 +1515,6 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	deleteAction->setShortcutContext(Qt::WidgetShortcut);
 	preview->addAction(deleteAction);
 
-	mainLayout->addWidget(preview, 1);
 	preview->setVisible(!preview_disabled);
 
 	previewDisabledWidget = new QFrame;
@@ -1249,16 +1524,38 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		new QPushButton(QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.PreviewConextMenu.Enable")));
 	connect(enablePreviewButton, &QPushButton::clicked, [this] {
 		preview_disabled = false;
-		obs_display_set_enabled(preview->GetDisplay(), true);
+		const bool videoReady = sessionVisible && StartVideo();
+		obs_display_set_enabled(preview->GetDisplay(), videoReady && !closingForRemoval);
 		preview->setVisible(true);
 		previewDisabledWidget->setVisible(false);
 	});
 	l->addWidget(enablePreviewButton);
 
 	previewDisabledWidget->setLayout(l);
-
-	mainLayout->addWidget(previewDisabledWidget, 1);
 	previewDisabledWidget->setVisible(preview_disabled);
+
+	// Keep each production's scene/source/transition editors inside its own
+	// workspace instead of registering three extra global OBS docks.
+	auto previewContainer = new QWidget(this);
+	auto previewLayout = new QVBoxLayout(previewContainer);
+	previewLayout->setContentsMargins(0, 0, 0, 0);
+	previewLayout->addWidget(preview, 1);
+	previewLayout->addWidget(previewDisabledWidget, 1);
+
+	auto inspectorTabs = new QTabWidget(this);
+	inspectorTabs->addTab(scenesDock, QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Scenes")));
+	inspectorTabs->addTab(sourcesDock, QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Sources")));
+	inspectorTabs->addTab(transitionsDock, QString::fromUtf8(obs_frontend_get_locale_string("Basic.SceneTransitions")));
+
+	auto workspace = new QSplitter(Qt::Horizontal, this);
+	workspace->addWidget(previewContainer);
+	workspace->addWidget(inspectorTabs);
+	workspace->setStretchFactor(0, 3);
+	workspace->setStretchFactor(1, 1);
+	workspace->setCollapsible(0, false);
+	workspace->setCollapsible(1, false);
+	workspace->setSizes({800, 320});
+	mainLayout->addWidget(workspace, 1);
 
 	auto buttonRow = new QHBoxLayout(this);
 	buttonRow->setContentsMargins(0, 0, 0, 0);
@@ -1346,9 +1643,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	});
 
 	backtrack_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockStartBacktrack",
+		GetHotkeyId(QStringLiteral("StartBacktrack")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_module_text("BacktrackOn"))).toUtf8().constData(),
-		"VerticalCanvasDockStopBacktrack",
+		GetHotkeyId(QStringLiteral("StopBacktrack")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_module_text("BacktrackOff"))).toUtf8().constData(),
 		[](void *param, obs_hotkey_pair_id, obs_hotkey_t *, bool pressed) {
 			auto cd = (CanvasDock *)param;
@@ -1407,7 +1704,10 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	virtualCamButton->setCheckable(true);
 	virtualCamButton->setChecked(false);
 	virtualCamButton->setStyleSheet(QString::fromUtf8("QPushButton:checked{background: rgb(192,128,0);}"));
-	virtualCamButton->setToolTip(QString::fromUtf8(obs_module_text("VirtualCameraVertical")));
+	virtualCamButton->setToolTip(
+		QString::fromUtf8(obs_module_text("VirtualCameraVertical")) +
+		QStringLiteral("\nPer-session virtual camera is disabled until OBS provides an isolated output."));
+	virtualCamButton->setEnabled(false);
 	connect(virtualCamButton, SIGNAL(clicked()), this, SLOT(VirtualCamButtonClicked()));
 	buttonRow->addWidget(virtualCamButton);
 
@@ -1418,7 +1718,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	recordDurationTimer.setInterval(1000);
 	recordDurationTimer.setSingleShot(false);
 	connect(&recordDurationTimer, &QTimer::timeout, [this] {
-		if (obs_output_active(recordOutput)) {
+		if (recordOutput && obs_output_active(recordOutput)) {
 			int totalFrames = obs_output_get_total_frames(recordOutput);
 			video_t *output_video = obs_output_video(recordOutput);
 			uint64_t frameTimeNs = video_output_get_frame_time(output_video);
@@ -1429,7 +1729,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		}
 		QString streamButtonText;
 		for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-			if (!obs_output_active(it->output)) {
+			if (!it->output || !obs_output_active(it->output)) {
 				continue;
 			}
 
@@ -1519,9 +1819,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	signal_handler_connect(sh, "source_save", source_save, this);
 
 	virtual_cam_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockStartVirtualCam",
+		GetHotkeyId(QStringLiteral("StartVirtualCam")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StartVirtualCam"))).toUtf8().constData(),
-		"VerticalCanvasDockStopVirtualCam",
+		GetHotkeyId(QStringLiteral("StopVirtualCam")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StopVirtualCam"))).toUtf8().constData(),
 		start_virtual_cam_hotkey, stop_virtual_cam_hotkey, this, this);
 
@@ -1532,9 +1832,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(stop_hotkey);
 
 	record_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockStartRecording",
+		GetHotkeyId(QStringLiteral("StartRecording")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StartRecording"))).toUtf8().constData(),
-		"VerticalCanvasDockStopRecording",
+		GetHotkeyId(QStringLiteral("StopRecording")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StopRecording"))).toUtf8().constData(),
 		start_recording_hotkey, stop_recording_hotkey, this, this);
 
@@ -1545,9 +1845,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(stop_hotkey);
 
 	stream_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockStartStreaming",
+		GetHotkeyId(QStringLiteral("StartStreaming")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StartStreaming"))).toUtf8().constData(),
-		"VerticalCanvasDockStopStreaming",
+		GetHotkeyId(QStringLiteral("StopStreaming")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StopStreaming"))).toUtf8().constData(),
 		start_streaming_hotkey, stop_streaming_hotkey, this, this);
 
@@ -1558,9 +1858,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(stop_hotkey);
 
 	pause_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockPause",
+		GetHotkeyId(QStringLiteral("Pause")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.PauseRecording"))).toUtf8().constData(),
-		"VerticalCanvasDockUnpause",
+		GetHotkeyId(QStringLiteral("Unpause")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.UnpauseRecording")))
 			.toUtf8()
 			.constData(),
@@ -1573,11 +1873,11 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(stop_hotkey);
 
 	preview_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockShowPreview",
+		GetHotkeyId(QStringLiteral("ShowPreview")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.PreviewConextMenu.Enable")))
 			.toUtf8()
 			.constData(),
-		"VerticalCanvasDockHidePreview",
+		GetHotkeyId(QStringLiteral("HidePreview")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Preview.Disable"))).toUtf8().constData(),
 		show_preview_hotkey, hide_preview_hotkey, this, this);
 
@@ -1588,7 +1888,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(stop_hotkey);
 
 	chapter_hotkey = obs_hotkey_register_frontend(
-		"VerticalCanvasDockChapter",
+		GetHotkeyId(QStringLiteral("Chapter")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.AddChapterMarker")))
 			.toUtf8()
 			.constData(),
@@ -1599,7 +1899,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(start_hotkey);
 
 	split_hotkey = obs_hotkey_register_frontend(
-		"VerticalCanvasDockSplit",
+		GetHotkeyId(QStringLiteral("Split")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.SplitFile"))).toUtf8().constData(),
 		recording_split_hotkey, this);
 
@@ -1608,7 +1908,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(start_hotkey);
 
 	save_backtrack_hotkey = obs_hotkey_register_frontend(
-		"VerticalCanvasDockSaveBacktrack",
+		GetHotkeyId(QStringLiteral("SaveBacktrack")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_module_text("BacktrackSave"))).toUtf8().constData(),
 		[](void *param, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed) {
 			UNUSED_PARAMETER(id);
@@ -1631,7 +1931,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	hide();
 
 	transitionAudioWrapper =
-		obs_source_create_private("vertical_audio_wrapper_source", "vertical_audio_wrapper_source", nullptr);
+		obs_source_create_private("multi_output_audio_wrapper_source", "multi_output_audio_wrapper_source", nullptr);
 	obs_source_set_muted(transitionAudioWrapper, true);
 	auto aw = (struct audio_wrapper_info *)obs_obj_get_data(transitionAudioWrapper);
 	if (aw) {
@@ -1646,6 +1946,8 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	}
 
 	obs_frontend_add_save_callback(save_load, this);
+	multi_output_log(LOG_INFO, "[Multi-Output Canvas] Created production session id=%s name='%s' canvas=%ux%u",
+			 sessionId.toUtf8().constData(), sessionName.toUtf8().constData(), canvas_width, canvas_height);
 }
 
 CanvasDock::~CanvasDock()
@@ -1676,9 +1978,9 @@ CanvasDock::~CanvasDock()
 	}
 	obs_source_release(transitionAudioWrapper);
 	transitionAudioWrapper = nullptr;
-	sourcesDock = nullptr;
-	scenesDock = nullptr;
-	transitionsDock = nullptr;
+
+	// The inspector widgets are children of this CanvasDock and are released
+	// automatically with the session page.
 	auto sh = obs_get_signal_handler();
 	signal_handler_disconnect(sh, "source_rename", source_rename, this);
 	signal_handler_disconnect(sh, "source_remove", source_remove, this);
@@ -1688,75 +1990,41 @@ CanvasDock::~CanvasDock()
 	signal_handler_disconnect(sh, "source_save", source_save, this);
 
 	std::list<obs_output_t *> outputsToStop;
-
-	if (obs_output_active(recordOutput)) {
-		obs_output_stop(recordOutput);
-		outputsToStop.push_back(recordOutput);
-	} else {
-		auto old_enc = obs_output_get_video_encoder(recordOutput);
-		for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-			auto old_audio_enc = obs_output_get_audio_encoder(recordOutput, i);
-			if (old_audio_enc) {
-				obs_encoder_release(old_audio_enc);
-			}
+	auto stopOrReleaseOutput = [&outputsToStop](obs_output_t *&output) {
+		if (!output) {
+			return;
 		}
-		obs_output_release(recordOutput);
-		obs_encoder_release(old_enc);
-	}
-	recordOutput = nullptr;
+		if (output && obs_output_active(output)) {
+			obs_output_stop(output);
+			outputsToStop.push_back(output);
+		} else {
+			obs_output_release(output);
+		}
+		output = nullptr;
+	};
+
+	stopOrReleaseOutput(recordOutput);
 
 	if (replayOutput) {
-		auto rpsh = obs_output_get_signal_handler(replayOutput);
-		signal_handler_disconnect(rpsh, "saved", replay_saved, this);
+		auto replaySignals = obs_output_get_signal_handler(replayOutput);
+		signal_handler_disconnect(replaySignals, "saved", replay_saved, this);
 	}
+	stopOrReleaseOutput(replayOutput);
+	stopOrReleaseOutput(virtualCamOutput);
 
-	if (obs_output_active(replayOutput)) {
-		obs_output_stop(replayOutput);
-		outputsToStop.push_back(replayOutput);
-	} else {
-		auto old_enc = obs_output_get_video_encoder(replayOutput);
-		obs_encoder_release(old_enc);
-		for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-			auto old_audio_enc = obs_output_get_audio_encoder(replayOutput, i);
-			if (old_audio_enc) {
-				obs_encoder_release(old_audio_enc);
-			}
+	// Keep stream services alive until their outputs have actually stopped.
+	for (auto &stream : streamOutputs) {
+		if (!stream.output) {
+			continue;
 		}
-		obs_output_release(replayOutput);
-	}
-	replayOutput = nullptr;
-
-	if (obs_output_active(virtualCamOutput)) {
-		obs_output_stop(virtualCamOutput);
-		outputsToStop.push_back(virtualCamOutput);
-	} else {
-		auto old_enc = obs_output_get_video_encoder(virtualCamOutput);
-		obs_output_release(virtualCamOutput);
-		obs_encoder_release(old_enc);
-	}
-	virtualCamOutput = nullptr;
-
-	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
-			obs_output_stop(it->output);
-			obs_service_release(it->service);
-			it->service = nullptr;
-			outputsToStop.push_back(it->output);
+		if (stream.output && obs_output_active(stream.output)) {
+			obs_output_stop(stream.output);
+			outputsToStop.push_back(stream.output);
 		} else {
-			auto old_enc = obs_output_get_video_encoder(it->output);
-			obs_service_release(it->service);
-			for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-				auto old_audio_enc = obs_output_get_audio_encoder(it->output, i);
-				if (old_audio_enc) {
-					obs_encoder_release(old_audio_enc);
-				}
-			}
-			obs_output_release(it->output);
-			obs_encoder_release(old_enc);
+			obs_output_release(stream.output);
+			stream.output = nullptr;
 		}
-		obs_data_release(it->settings);
 	}
-	streamOutputs.clear();
 
 	obs_data_release(stream_encoder_settings);
 	obs_data_release(record_encoder_settings);
@@ -1779,43 +2047,81 @@ CanvasDock::~CanvasDock()
 
 	auto ph = obs_get_proc_handler();
 	calldata_t cd = {0};
-	calldata_set_string(&cd, "canvas_name", CANVAS_NAME);
+	calldata_set_string(&cd, "canvas_name", canvasName.toUtf8().constData());
 	proc_handler_call(ph, "downstream_keyer_remove_canvas", &cd);
 	calldata_free(&cd);
 
 	int wait = 100;
-	while (!outputsToStop.empty()) {
-		for (auto output : outputsToStop) {
+	while (!outputsToStop.empty() && wait > 0) {
+		for (auto it = outputsToStop.begin(); it != outputsToStop.end();) {
+			obs_output_t *output = *it;
 			if (obs_output_active(output)) {
+				++it;
 				continue;
 			}
-			auto old_enc = obs_output_get_video_encoder(output);
-			obs_encoder_release(old_enc);
-			for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-				auto old_audio_enc = obs_output_get_audio_encoder(output, i);
-				if (old_audio_enc) {
-					obs_encoder_release(old_audio_enc);
+			obs_output_release(output);
+			for (auto &stream : streamOutputs) {
+				if (stream.output == output) {
+					stream.output = nullptr;
 				}
 			}
-			obs_output_release(output);
-			outputsToStop.remove(output);
-			break;
+			it = outputsToStop.erase(it);
 		}
-		os_sleep_ms(100);
-		wait--;
-		if (wait <= 0) {
-			break;
+		if (!outputsToStop.empty()) {
+			os_sleep_ms(100);
+			wait--;
 		}
 	}
 
-	DestroyVideo();
+	const bool outputsStillActive = !outputsToStop.empty();
+	if (outputsStillActive) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Session %s is unloading with outputs still active after the shutdown wait; disconnecting callbacks and retaining their media resources until OBS exits",
+				 sessionId.toUtf8().constData());
+		for (auto output : outputsToStop) {
+			auto outputSignalHandler = obs_output_get_signal_handler(output);
+			signal_handler_disconnect(outputSignalHandler, "start", record_output_start, this);
+			signal_handler_disconnect(outputSignalHandler, "stop", record_output_stop, this);
+			signal_handler_disconnect(outputSignalHandler, "stopping", record_output_stopping, this);
+			signal_handler_disconnect(outputSignalHandler, "saved", replay_saved, this);
+			signal_handler_disconnect(outputSignalHandler, "start", replay_output_start, this);
+			signal_handler_disconnect(outputSignalHandler, "stop", replay_output_stop, this);
+			signal_handler_disconnect(outputSignalHandler, "start", stream_output_start, this);
+			signal_handler_disconnect(outputSignalHandler, "stop", stream_output_stop, this);
+			signal_handler_disconnect(outputSignalHandler, "start", virtual_cam_output_start, this);
+			signal_handler_disconnect(outputSignalHandler, "stop", virtual_cam_output_stop, this);
+		}
+	}
 
-	if (canvas) {
-		obs_canvas_remove(canvas);
-		obs_canvas_release(canvas);
+	for (auto &stream : streamOutputs) {
+		const bool outputStillActive = stream.output &&
+			std::find(outputsToStop.begin(), outputsToStop.end(), stream.output) != outputsToStop.end();
+		if (stream.service && !outputStillActive) {
+			obs_service_release(stream.service);
+		} else if (outputStillActive) {
+			// Intentional safety leak: the active output still references this
+			// service. Releasing it would leave a dangling pointer during shutdown.
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] Retaining a stream service because its output did not stop before unload");
+		}
+		stream.service = nullptr;
+		obs_data_release(stream.settings);
+		stream.settings = nullptr;
+	}
+	streamOutputs.clear();
+
+	if (!outputsStillActive) {
+		DestroyVideo();
+		if (canvas) {
+			obs_canvas_remove(canvas);
+			obs_canvas_release(canvas);
+			canvas = nullptr;
+		}
+	} else {
+		// Do not detach encoders from a still-running output's video or release
+		// its canvas while OBS is shutting down.
 		canvas = nullptr;
 	}
-
 	obs_enter_graphics();
 
 	if (overflow) {
@@ -3582,7 +3888,16 @@ bool CanvasDock::HandleMouseReleaseEvent(QMouseEvent *event)
 		QAction *a =
 			popup.addAction(QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Preview.Disable")), [this] {
 				preview_disabled = !preview_disabled;
-				obs_display_set_enabled(preview->GetDisplay(), !preview_disabled);
+				if (preview_disabled) {
+					obs_display_set_enabled(preview->GetDisplay(), false);
+					if (!HasActiveOutputs() && projectors.empty() && canvas) {
+						DestroyVideo();
+						obs_canvas_set_channel(canvas, 0, nullptr);
+					}
+				} else {
+					const bool videoReady = sessionVisible && StartVideo();
+					obs_display_set_enabled(preview->GetDisplay(), videoReady && !closingForRemoval);
+				}
 				preview->setVisible(!preview_disabled);
 				previewDisabledWidget->setVisible(preview_disabled);
 			});
@@ -4193,10 +4508,10 @@ void CanvasDock::CropItem(const vec2 &pos)
 	vec3 curPos;
 	vec3_zero(&curPos);
 	obs_sceneitem_get_pos(stretchItem, (vec2*)&curPos);
-	blog(LOG_DEBUG, "curPos {%d, %d} - newPos {%d, %d}",
+	multi_output_log(LOG_DEBUG, "curPos {%d, %d} - newPos {%d, %d}",
 			int(curPos.x), int(curPos.y),
 			int(newPos.x), int(newPos.y));
-	blog(LOG_DEBUG, "crop {%d, %d, %d, %d}",
+	multi_output_log(LOG_DEBUG, "crop {%d, %d, %d, %d}",
 			crop.left, crop.top,
 			crop.right, crop.bottom);
 #endif
@@ -5125,7 +5440,31 @@ void CanvasDock::LoadSourceTypeMenu(QMenu *menu, const char *type)
 
 void CanvasDock::AddSourceToScene(obs_source_t *s)
 {
-	obs_scene_add(scene, s);
+	if (!s || !scene) {
+		return;
+	}
+
+	const QString sourceName = QString::fromUtf8(obs_source_get_name(s));
+	const QString privateName =
+		QStringLiteral("%1 [%2]").arg(sourceName, sessionId.left(8));
+	const QByteArray privateNameUtf8 = privateName.toUtf8();
+	obs_source_t *duplicate = obs_source_duplicate(s, privateNameUtf8.constData(), true);
+	if (!duplicate) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Could not duplicate source '%s' for session %s",
+				 sourceName.toUtf8().constData(), sessionId.toUtf8().constData());
+		return;
+	}
+	if (duplicate == s) {
+		multi_output_log(LOG_WARNING,
+				 "[Multi-Output Canvas] Refused to add source '%s' to session %s because OBS marks it as non-duplicable; adding it would share mutable state with other scenes",
+				 sourceName.toUtf8().constData(), sessionId.toUtf8().constData());
+		obs_source_release(duplicate);
+		return;
+	}
+
+	obs_scene_add(scene, duplicate);
+	obs_source_release(duplicate);
 }
 
 void CanvasDock::AddSourceTypeToMenu(QMenu *popup, const char *source_type, const char *name)
@@ -5218,20 +5557,26 @@ void CanvasDock::AddSourceFromAction()
 	if (id && *id && strlen(id)) {
 		const char *v_id = obs_get_latest_input_type_id(id);
 		QString placeHolderText = QString::fromUtf8(obs_source_get_display_name(v_id));
-		QString text = placeHolderText;
-		int i = 2;
+		const QString privateSuffix = sessionId.left(8) + "-" +
+					      QUuid::createUuid().toString(QUuid::WithoutBraces).left(8);
+		QString text = QStringLiteral("%1 [%2]").arg(placeHolderText, privateSuffix);
 		OBSSourceAutoRelease s = nullptr;
 		obs_source_t *created_source = nullptr;
 		if (obs_get_source_output_flags(id) & OBS_SOURCE_REQUIRES_CANVAS) {
 			while ((s = obs_canvas_get_source_by_name(canvas, text.toUtf8().constData()))) {
-				text = QString("%1 %2").arg(placeHolderText).arg(i++);
+				text = QStringLiteral("%1 [%2-%3]").arg(placeHolderText, sessionId.left(8),
+								 QUuid::createUuid().toString(QUuid::WithoutBraces).left(8));
 			}
 			created_source = obs_scene_get_source(obs_canvas_scene_create(canvas, text.toUtf8().constData()));
 		} else {
-			while ((s = obs_get_source_by_name(text.toUtf8().constData()))) {
-				text = QString("%1 %2").arg(placeHolderText).arg(i++);
-			}
-			created_source = obs_source_create(v_id, text.toUtf8().constData(), nullptr, nullptr);
+			// Session-created inputs stay private to this production instead
+			// of appearing in or modifying OBS's main global source collection.
+			created_source = obs_source_create_private(v_id, text.toUtf8().constData(), nullptr);
+		}
+		if (!created_source) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to create source '%s' for session %s",
+					 text.toUtf8().constData(), sessionId.toUtf8().constData());
+			return;
 		}
 		obs_scene_add(scene, created_source);
 		if (obs_source_configurable(created_source)) {
@@ -5241,15 +5586,18 @@ void CanvasDock::AddSourceFromAction()
 	}
 }
 
-bool CanvasDock::StartVideo()
+bool CanvasDock::EnsureCanvas()
 {
-	obs_canvas_t *c = nullptr;
+	if (canvas && obs_canvas_removed(canvas)) {
+		downstreamKeyerRegistered = false;
+	}
+	obs_canvas_t *existingCanvas = nullptr;
 	obs_frontend_canvas_list cl = {};
 	obs_frontend_get_canvases(&cl);
 	for (size_t i = 0; i < cl.canvases.num; i++) {
-		if (strcmp(obs_canvas_get_name(cl.canvases.array[i]), CANVAS_NAME) == 0 &&
+		if (strcmp(obs_canvas_get_name(cl.canvases.array[i]), canvasName.toUtf8().constData()) == 0 &&
 		    !obs_canvas_removed(cl.canvases.array[i])) {
-			c = obs_canvas_get_ref(cl.canvases.array[i]);
+			existingCanvas = obs_canvas_get_ref(cl.canvases.array[i]);
 			break;
 		}
 	}
@@ -5257,35 +5605,47 @@ bool CanvasDock::StartVideo()
 	if (canvas) {
 		obs_canvas_release(canvas);
 	}
-	canvas = c ? c : obs_frontend_add_canvas(CANVAS_NAME, nullptr, PROGRAM);
-	auto ph = obs_get_proc_handler();
-	calldata_t cd2 = {0};
-	calldata_set_ptr(&cd2, "canvas", canvas);
-	calldata_set_string(&cd2, "canvas_name", CANVAS_NAME);
-	calldata_set_ptr(&cd2, "get_transitions", (void *)CanvasDock::get_transitions);
-	calldata_set_ptr(&cd2, "get_transitions_data", this);
-	proc_handler_call(ph, "downstream_keyer_add_canvas", &cd2);
-	calldata_free(&cd2);
-
-	//auto sh = obs_canvas_get_signal_handler(canvas);
-	//signal_handler_connect(sh, "source_rename", source_rename, this);
-	//signal_handler_connect(sh, "source_remove", source_remove, this);
-
-	auto s = obs_weak_source_get_source(source);
-	obs_canvas_set_channel(canvas, 0, s);
-	obs_source_release(s);
-
-	bool started_video = false;
-	if (!obs_canvas_has_video(canvas)) {
-		obs_video_info ovi;
-		obs_get_video_info(&ovi);
-		ovi.base_width = canvas_width;
-		ovi.base_height = canvas_height;
-		ovi.output_width = canvas_width;
-		ovi.output_height = canvas_height;
-		started_video = obs_canvas_reset_video(canvas, &ovi);
+	canvas = existingCanvas ? existingCanvas : obs_frontend_add_canvas(canvasName.toUtf8().constData(), nullptr, PROGRAM);
+	if (!canvas) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to create or recover canvas for session %s",
+		     sessionId.toUtf8().constData());
+		return false;
 	}
-	return started_video;
+
+	if (!downstreamKeyerRegistered) {
+		auto ph = obs_get_proc_handler();
+		if (ph) {
+			calldata_t cd2 = {0};
+			calldata_set_ptr(&cd2, "canvas", canvas);
+			calldata_set_string(&cd2, "canvas_name", canvasName.toUtf8().constData());
+			calldata_set_ptr(&cd2, "get_transitions", (void *)CanvasDock::get_transitions);
+			calldata_set_ptr(&cd2, "get_transitions_data", this);
+			downstreamKeyerRegistered = proc_handler_call(ph, "downstream_keyer_add_canvas", &cd2);
+			calldata_free(&cd2);
+		}
+	}
+	return true;
+}
+
+bool CanvasDock::StartVideo()
+{
+	if (!EnsureCanvas()) {
+		return false;
+	}
+	auto sceneSource = obs_weak_source_get_source(source);
+	obs_canvas_set_channel(canvas, 0, sceneSource);
+	obs_source_release(sceneSource);
+
+	if (obs_canvas_has_video(canvas)) {
+		return true;
+	}
+	obs_video_info ovi;
+	obs_get_video_info(&ovi);
+	ovi.base_width = canvas_width;
+	ovi.base_height = canvas_height;
+	ovi.output_width = canvas_width;
+	ovi.output_height = canvas_height;
+	return obs_canvas_reset_video(canvas, &ovi);
 }
 
 void CanvasDock::virtual_cam_output_start(void *data, calldata_t *calldata)
@@ -5339,124 +5699,31 @@ void CanvasDock::OnVirtualCamStop()
 
 void CanvasDock::VirtualCamButtonClicked()
 {
-	if (obs_output_active(virtualCamOutput)) {
-		StopVirtualCam();
-	} else {
-		StartVirtualCam();
-	}
+	virtualCamButton->setChecked(false);
+	multi_output_log(LOG_WARNING,
+			 "[Multi-Output Canvas] Virtual camera is disabled: OBS exposes a frontend-global output, not an isolated output per production");
 }
 
 void CanvasDock::StartVirtualCam()
 {
-	CheckReplayBuffer(true);
-	const auto output = obs_frontend_get_virtualcam_output();
-	if (obs_output_active(output)) {
-		if (!virtualCamOutput) {
-			virtualCamButton->setChecked(false);
-		}
-		obs_output_release(output);
+	if (closingForRemoval) {
 		return;
 	}
-
-	if (!virtual_cam_warned && isVisible()) {
-		QMessageBox::warning(this, QString::fromUtf8(obs_module_text("VirtualCameraVertical")),
-				     QString::fromUtf8(obs_module_text("VirtualCameraWarning")));
-		virtual_cam_warned = true;
-	}
-
-	virtualCamOutput = output;
-
-	obs_canvas_t *started_canvas = nullptr;
-	bool started_video = false;
-	video_t *virtual_video = nullptr;
-	if (virtual_cam_mode == VIRTUAL_CAMERA_VERTICAL) {
-		started_video = StartVideo();
-		started_canvas = canvas;
-		virtual_video = obs_canvas_get_video(canvas);
-	} else if (virtual_cam_mode == VIRTUAL_CAMERA_BOTH) {
-		if (multiCanvas && obs_canvas_removed(multiCanvas)) {
-			obs_canvas_release(multiCanvas);
-			multiCanvas = nullptr;
-		}
-		if (!multiCanvas) {
-			multiCanvas = obs_get_canvas_by_name("multiCanvas");
-			if (multiCanvas && obs_canvas_removed(multiCanvas)) {
-				obs_canvas_release(multiCanvas);
-				multiCanvas = nullptr;
-			}
-			if (!multiCanvas) {
-				multiCanvas = obs_canvas_create("multiCanvas", nullptr, DEVICE);
-			}
-		}
-		started_canvas = multiCanvas;
-		if (!multiCanvasSource) {
-			multiCanvasSource =
-				obs_source_create_private("vertical_multi_canvas_source", "vertical_multi_canvas_source", nullptr);
-			void *view_data = obs_obj_get_data(multiCanvasSource);
-			multi_canvas_source_add_canvas(view_data, canvas, canvas_width, canvas_height);
-		}
-		if (!multiCanvasVideo) {
-			auto w = obs_source_get_width(multiCanvasSource);
-			auto h = obs_source_get_height(multiCanvasSource);
-			obs_video_info ovi;
-			if (!obs_canvas_get_video_info(multiCanvas, &ovi) || ovi.base_width != w || ovi.base_height != h ||
-			    ovi.output_width != w || ovi.output_height != h) {
-				obs_get_video_info(&ovi);
-				ovi.base_width = w;
-				ovi.base_height = h;
-				ovi.output_width = w;
-				ovi.output_height = h;
-				if (!obs_canvas_reset_video(multiCanvas, &ovi)) {
-					obs_output_release(output);
-					QMetaObject::invokeMethod(this, "OnVirtualCamStop");
-					return;
-				}
-			}
-			multiCanvasVideo = obs_canvas_get_video(multiCanvas);
-			if (!multiCanvasVideo) {
-				obs_output_release(output);
-				QMetaObject::invokeMethod(this, "OnVirtualCamStop");
-				return;
-			}
-			started_video = true;
-		}
-		virtual_video = multiCanvasVideo;
-		if (obs_canvas_get_channel(multiCanvas, 0) != multiCanvasSource) {
-			obs_canvas_set_channel(multiCanvas, 0, multiCanvasSource);
-		}
-	} else {
-		virtual_video = obs_get_video();
-	}
-	signal_handler_t *signal = obs_output_get_signal_handler(output);
-	signal_handler_disconnect(signal, "start", virtual_cam_output_start, this);
-	signal_handler_disconnect(signal, "stop", virtual_cam_output_stop, this);
-	signal_handler_connect(signal, "start", virtual_cam_output_start, this);
-	signal_handler_connect(signal, "stop", virtual_cam_output_stop, this);
-
-	obs_output_set_media(output, virtual_video, obs_get_audio());
-	SendVendorEvent("virtual_camera_starting");
-	const bool success = obs_output_start(output);
-	if (!success) {
-		QMetaObject::invokeMethod(this, "OnVirtualCamStop");
-		if (started_video) {
-			if (obs_canvas_get_video(canvas) == virtual_video) {
-				DestroyVideo();
-			} else if (multiCanvasVideo == virtual_video) {
-				multiCanvasVideo = nullptr;
-
-				obs_canvas_set_channel(started_canvas, 0, nullptr);
-				obs_canvas_release(started_canvas);
-				multiCanvas = nullptr;
-			} else {
-				obs_canvas_set_channel(started_canvas, 0, nullptr);
-			}
-		}
-	}
+	virtualCamButton->setChecked(false);
+	multi_output_log(LOG_WARNING,
+			 "[Multi-Output Canvas] Refused virtual-camera start for session %s: OBS exposes only a frontend-global virtual-camera output; no global output was touched",
+			 sessionId.toUtf8().constData());
 }
 
 void CanvasDock::StopVirtualCam()
 {
-	if (!obs_output_active(virtualCamOutput)) {
+	if (!virtualCamOutput) {
+		if (virtualCamButton) {
+			virtualCamButton->setChecked(false);
+		}
+		return;
+	}
+	if (!virtualCamOutput || !obs_output_active(virtualCamOutput)) {
 		virtualCamButton->setChecked(false);
 		return;
 	}
@@ -5481,7 +5748,7 @@ void CanvasDock::ConfigButtonClicked()
 
 void CanvasDock::ReplayButtonClicked(QString filename)
 {
-	if (!obs_output_active(replayOutput)) {
+	if (!replayOutput || !obs_output_active(replayOutput)) {
 		if (replayButton->isChecked()) {
 			replayButton->setChecked(false);
 		}
@@ -5580,7 +5847,7 @@ static obs_data_t *GetDataFromJsonFile(const char *jsonFile)
 
 void CanvasDock::RecordButtonClicked()
 {
-	if (obs_output_active(recordOutput)) {
+	if (recordOutput && obs_output_active(recordOutput)) {
 		StopRecord();
 	} else {
 		StartRecord();
@@ -5589,7 +5856,10 @@ void CanvasDock::RecordButtonClicked()
 
 void CanvasDock::StartRecord()
 {
-	if (obs_output_active(recordOutput)) {
+	if (closingForRemoval) {
+		return;
+	}
+	if (recordOutput && obs_output_active(recordOutput)) {
 		return;
 	}
 
@@ -5642,40 +5912,49 @@ void CanvasDock::StartRecord()
 		bool use_native = strcmp(format, "hybrid_mp4") == 0;
 		const char *output_id = use_native ? "mp4_output" : "ffmpeg_muxer";
 		if (!recordOutput || strcmp(obs_output_get_id(recordOutput), output_id) != 0) {
-			auto old_enc = obs_output_get_video_encoder(recordOutput);
 			obs_output_release(recordOutput);
-			obs_encoder_release(old_enc);
-			recordOutput = obs_output_create(output_id, "vertical_canvas_record", nullptr, nullptr);
+
+			const QByteArray outputName =
+				QStringLiteral("multi_output_record_%1").arg(sessionId.left(8)).toUtf8();
+			recordOutput = obs_output_create(output_id, outputName.constData(), nullptr, nullptr);
 		}
 	} else {
 		obs_output_t *output = obs_frontend_get_recording_output();
 		if (!output) {
-			obs_output_t *replay_output = obs_frontend_get_replay_buffer_output();
-			if (!replay_output) {
-				ShowNoReplayOutputError();
-				return;
-			}
-			obs_output_release(replay_output);
+			output = obs_frontend_get_replay_buffer_output();
+		}
+		if (!output) {
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] No recording or replay profile output is available for session %s",
+					 sessionId.toUtf8().constData());
+			ShowNoReplayOutputError();
+			return;
 		}
 		if (!recordOutput || strcmp(obs_output_get_id(recordOutput), obs_output_get_id(output)) != 0) {
-			auto old_enc = obs_output_get_video_encoder(recordOutput);
-			for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-				auto old_audio_enc = obs_output_get_audio_encoder(recordOutput, i);
-				if (old_audio_enc) {
-					obs_encoder_release(old_audio_enc);
-				}
-			}
 			obs_output_release(recordOutput);
-			obs_encoder_release(old_enc);
-			recordOutput = obs_output_create(obs_output_get_id(output), "vertical_canvas_record", nullptr, nullptr);
+
+			const QByteArray outputName =
+				QStringLiteral("multi_output_record_%1").arg(sessionId.left(8)).toUtf8();
+			recordOutput = obs_output_create(obs_output_get_id(output), outputName.constData(), nullptr, nullptr);
 		}
 
 		obs_data_t *settings = obs_output_get_settings(output);
-		obs_output_update(recordOutput, settings);
-		obs_data_release(settings);
+		if (settings) {
+			obs_output_update(recordOutput, settings);
+			obs_data_release(settings);
+		} else {
+			multi_output_log(LOG_WARNING,
+					 "[Multi-Output Canvas] Could not read profile recording settings for session %s",
+					 sessionId.toUtf8().constData());
+		}
 		obs_output_release(output);
 	}
 
+	if (!recordOutput) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to create recording output for session %s",
+				 sessionId.toUtf8().constData());
+		return;
+	}
 	SetRecordAudioEncoders(recordOutput);
 
 	if (recordPath.empty() && (!dir || !strlen(dir))) {
@@ -5690,10 +5969,10 @@ void CanvasDock::StartRecord()
 
 	auto old_enc = obs_output_get_video_encoder(recordOutput);
 	auto new_enc = GetRecordVideoEncoder();
-	if (old_enc != new_enc) {
+	if (new_enc && old_enc != new_enc) {
 		obs_output_set_video_encoder(recordOutput, new_enc);
-		obs_encoder_release(old_enc);
-	} else {
+	}
+	if (new_enc) {
 		obs_encoder_release(new_enc);
 	}
 
@@ -5774,7 +6053,7 @@ void CanvasDock::StartRecord()
 void CanvasDock::StopRecord()
 {
 	recordButton->setChecked(false);
-	if (obs_output_active(recordOutput)) {
+	if (recordOutput && obs_output_active(recordOutput)) {
 		SendVendorEvent("recording_stopping");
 		obs_output_stop(recordOutput);
 	}
@@ -5821,116 +6100,108 @@ void CanvasDock::replay_saved(void *data, calldata_t *calldata)
 void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 {
 	size_t idx = 0;
-	if (record_advanced_settings) {
-		for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-			if ((record_audio_tracks & (1ll << i)) == 0) {
-				continue;
-			}
-			obs_encoder_t *aet = obs_output_get_audio_encoder(replayOutput, idx);
-			if (!aet && recordOutput) {
-				aet = obs_output_get_audio_encoder(recordOutput, idx);
-			}
-			if (aet && strcmp(obs_encoder_get_id(aet), "ffmpeg_aac") != 0) {
-				aet = nullptr;
-			}
-			if (!aet) {
-				std::string name = "vertical";
-				name += std::to_string(idx);
-				aet = obs_audio_encoder_create("ffmpeg_aac", name.c_str(), nullptr, i, nullptr);
-				obs_encoder_set_audio(aet, obs_get_audio());
-			}
-			obs_output_set_audio_encoder(output, aet, idx);
-			idx++;
-		}
-	} else {
-		bool r = false;
-		obs_output_t *main_output = obs_frontend_get_replay_buffer_output();
-		if (!main_output) {
-			r = true;
-			main_output = obs_frontend_get_recording_output();
-		}
-		size_t mixers = obs_output_get_mixers(main_output);
-		if (!mixers) {
-			obs_output_t *record_output = obs_frontend_get_recording_output();
-			if (record_output) {
-				mixers = obs_output_get_mixers(record_output);
-				obs_output_release(record_output);
-			}
-			if (!mixers) {
-				config_t *config = obs_frontend_get_profile_config();
-				const char *mode = config_get_string(config, "Output", "Mode");
-				if (astrcmpi(mode, "Advanced") == 0) {
-					const char *recType = config_get_string(config, "AdvOut", "RecType");
-					if (astrcmpi(recType, "FFmpeg") == 0) {
-						mixers = config_get_int(config, "AdvOut", "FFAudioMixes");
-					} else {
-						mixers = config_get_int(config, "AdvOut", "RecTracks");
-					}
-
-				} else {
-					const char *quality = config_get_string(config, "SimpleOutput", "RecQuality");
-					if (strcmp(quality, "Stream") == 0) {
-						mixers = 1;
-					} else {
-						mixers = config_get_int(config, "SimpleOutput", "RecTracks");
-					}
-				}
-				if (!mixers) {
-					mixers = 1;
-				}
-			}
-		}
-		for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-			if ((mixers & (1ll << i)) == 0) {
-				continue;
-			}
-			obs_encoder_t *aef = obs_output_get_audio_encoder(main_output, idx);
-			if (!aef && idx == 0) {
-				if (r) {
-					obs_frontend_recording_start();
-					obs_frontend_recording_stop();
-				} else {
-					obs_frontend_replay_buffer_start();
-					obs_frontend_replay_buffer_stop();
-				}
-				aef = obs_output_get_audio_encoder(main_output, idx);
-			}
-			if (aef) {
-				obs_encoder_t *aet = obs_output_get_audio_encoder(replayOutput, idx);
-				if (!aet && recordOutput) {
-					aet = obs_output_get_audio_encoder(recordOutput, idx);
-				}
-				if (aet && strcmp(obs_encoder_get_id(aef), obs_encoder_get_id(aet)) != 0) {
-					aet = nullptr;
-				}
-				if (!aet) {
-					std::string name = obs_encoder_get_name(aef);
-					name += "_vertical";
-					aet = obs_audio_encoder_create(obs_encoder_get_id(aef), name.c_str(), nullptr, i, nullptr);
-					obs_encoder_set_audio(aet, obs_get_audio());
-				} else {
-					aet = obs_encoder_get_ref(aet);
-				}
-				auto s = obs_encoder_get_settings(aef);
-				obs_encoder_update(aet, s);
-				obs_data_release(s);
-				auto old_enc = obs_output_get_audio_encoder(output, idx);
-				if (old_enc != aet) {
-					obs_output_set_audio_encoder(output, aet, idx);
-					obs_encoder_release(old_enc);
-				} else {
-					obs_encoder_release(aet);
-				}
-				idx++;
-			}
-		}
-		obs_output_release(main_output);
+	if (!output) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Cannot configure audio encoders for session %s: output is null",
+				 sessionId.toUtf8().constData());
+		return;
 	}
+
+	config_t *config = obs_frontend_get_profile_config();
+	const char *mode = config_get_string(config, "Output", "Mode");
+	uint64_t mixers = record_audio_tracks;
+
+	if (!record_advanced_settings) {
+		if (mode && astrcmpi(mode, "Advanced") == 0) {
+			const char *recordType = config_get_string(config, "AdvOut", "RecType");
+			mixers = astrcmpi(recordType, "FFmpeg") == 0
+					 ? config_get_uint(config, "AdvOut", "FFAudioMixes")
+					 : config_get_uint(config, "AdvOut", "RecTracks");
+		} else {
+			const char *quality = config_get_string(config, "SimpleOutput", "RecQuality");
+			mixers = quality && strcmp(quality, "Stream") == 0
+					 ? 1
+					 : config_get_uint(config, "SimpleOutput", "RecTracks");
+		}
+		if (!mixers) {
+			mixers = 1;
+		}
+	}
+
+	// Never start/stop OBS's frontend recording or replay outputs to discover
+	// their encoders. Each production gets its own encoder objects. The audio
+	// input is still OBS's global program mix; isolated per-session audio buses
+	// require a separate audio-routing design and are not claimed yet.
+	for (size_t track = 0; track < MAX_AUDIO_MIXES; track++) {
+		if ((mixers & (1ull << track)) == 0) {
+			continue;
+		}
+
+		// obs_output_get_audio_encoder() returns a borrowed pointer. Only
+		// release the reference returned by obs_audio_encoder_create().
+		obs_encoder_t *encoder = nullptr;
+		bool createdEncoder = false;
+		if (replayOutput) {
+			encoder = obs_output_get_audio_encoder(replayOutput, idx);
+		}
+		if (!encoder && recordOutput && recordOutput != output) {
+			encoder = obs_output_get_audio_encoder(recordOutput, idx);
+		}
+
+		if (encoder && strcmp(obs_encoder_get_id(encoder), "ffmpeg_aac") != 0) {
+			encoder = nullptr;
+		}
+
+		if (!encoder) {
+			obs_data_t *settings = obs_data_create();
+			int bitrate = 160;
+			if (mode && astrcmpi(mode, "Advanced") == 0) {
+				static const char *trackBitrateKeys[] = {
+					"Track1Bitrate", "Track2Bitrate", "Track3Bitrate",
+					"Track4Bitrate", "Track5Bitrate", "Track6Bitrate",
+				};
+				bitrate = (int)config_get_uint(config, "AdvOut", trackBitrateKeys[track]);
+			} else {
+				bitrate = (int)config_get_uint(config, "SimpleOutput", "ABitrate");
+			}
+			if (bitrate <= 0) {
+				bitrate = 160;
+			}
+			obs_data_set_int(settings, "bitrate", bitrate);
+			const QString encoderName =
+				QStringLiteral("multi_output_audio_%1_%2").arg(sessionId, QString::number(track));
+			const QByteArray encoderNameUtf8 = encoderName.toUtf8();
+			encoder = obs_audio_encoder_create("ffmpeg_aac", encoderNameUtf8.constData(), settings,
+							   track, nullptr);
+			obs_data_release(settings);
+			if (encoder) {
+				createdEncoder = true;
+				obs_encoder_set_audio(encoder, obs_get_audio());
+			}
+		}
+
+		if (!encoder) {
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] Failed to create audio encoder for session %s, track %zu",
+					 sessionId.toUtf8().constData(), track + 1);
+			idx++;
+			continue;
+		}
+
+		obs_encoder_t *oldEncoder = obs_output_get_audio_encoder(output, idx);
+		if (oldEncoder != encoder) {
+			// obs_output_set_audio_encoder() takes its own reference.
+			obs_output_set_audio_encoder(output, encoder, idx);
+		}
+		if (createdEncoder) {
+			obs_encoder_release(encoder);
+		}
+		idx++;
+	}
+
 	for (; idx < MAX_AUDIO_MIXES; idx++) {
 		obs_output_set_audio_encoder(output, nullptr, idx);
 	}
 }
-
 void CanvasDock::ShowNoReplayOutputError()
 {
 	config_t *config = obs_frontend_get_profile_config();
@@ -5938,7 +6209,7 @@ void CanvasDock::ShowNoReplayOutputError()
 	if (astrcmpi(mode, "Advanced") == 0) {
 		const char *recType = config_get_string(config, "AdvOut", "RecType");
 		if (astrcmpi(recType, "FFmpeg") == 0) {
-			blog(LOG_WARNING, "[Vertical Canvas] error starting backtrack: custom ffmpeg");
+			multi_output_log(LOG_WARNING, "[Multi-Output Canvas] error starting backtrack: custom ffmpeg");
 			if (isVisible()) {
 				QMessageBox::warning(this, QString::fromUtf8(obs_module_text("backtrackStartFail")),
 						     QString::fromUtf8(obs_module_text("backtrackCustomFfmpeg")));
@@ -5946,7 +6217,7 @@ void CanvasDock::ShowNoReplayOutputError()
 			return;
 		}
 	}
-	blog(LOG_WARNING, "[Vertical Canvas] error starting backtrack: no replay buffer found");
+	multi_output_log(LOG_WARNING, "[Multi-Output Canvas] error starting backtrack: no replay buffer found");
 	if (isVisible()) {
 		QMessageBox::warning(this, QString::fromUtf8(obs_module_text("backtrackStartFail")),
 				     QString::fromUtf8(obs_module_text("backtrackNoReplayBuffer")));
@@ -5955,7 +6226,10 @@ void CanvasDock::ShowNoReplayOutputError()
 
 void CanvasDock::StartReplayBuffer()
 {
-	if (obs_output_active(replayOutput)) {
+	if (closingForRemoval) {
+		return;
+	}
+	if (replayOutput && obs_output_active(replayOutput)) {
 		return;
 	}
 
@@ -5997,24 +6271,39 @@ void CanvasDock::StartReplayBuffer()
 			ShowNoReplayOutputError();
 			return;
 		}
-		obs_encoder_t *enc = obs_output_get_video_encoder(replay_output);
-		if (!enc) {
-			obs_frontend_replay_buffer_start();
-			obs_frontend_replay_buffer_stop();
-			enc = obs_output_get_video_encoder(replay_output);
-		}
-		if (!enc) {
-			obs_output_release(replay_output);
-			blog(LOG_WARNING, "[Vertical Canvas] error starting backtrack: no video encoder found");
-			return;
-		}
 
+		// Read the profile's replay settings without explicitly starting
+		// OBS's global replay buffer to discover its encoder or directory.
+		// SetRecordAudioEncoders() still has a separate global-encoder fallback.
 		auto settings = obs_output_get_settings(replay_output);
 		obs_output_release(replay_output);
-		if (!strlen(obs_data_get_string(settings, "directory"))) {
-			obs_frontend_replay_buffer_start();
-			obs_frontend_replay_buffer_stop();
+
+		if (replayPath.empty()) {
+			replayPath = obs_data_get_string(settings, "directory");
 		}
+		if (replayPath.empty() && !recordPath.empty()) {
+			replayPath = recordPath;
+		}
+		if (replayPath.empty()) {
+			auto profile_config = obs_frontend_get_profile_config();
+			const char *mode = config_get_string(profile_config, "Output", "Mode");
+			const char *directory = nullptr;
+			if (mode && strcmp(mode, "Advanced") == 0) {
+				directory = config_get_string(profile_config, "AdvOut", "RecFilePath");
+			} else {
+				directory = config_get_string(profile_config, "SimpleOutput", "FilePath");
+			}
+			if (directory) {
+				replayPath = directory;
+			}
+		}
+		if (replayPath.empty()) {
+			obs_data_release(settings);
+			multi_output_log(LOG_WARNING, "[Multi-Output Canvas] error starting backtrack: no replay directory is configured");
+			return;
+		}
+		obs_data_set_string(settings, "directory", replayPath.c_str());
+
 		if (!replayDuration) {
 			replayDuration = (uint32_t)obs_data_get_int(settings, "max_time_sec");
 			if (!replayDuration) {
@@ -6076,8 +6365,9 @@ void CanvasDock::StartReplayBuffer()
 		if (re && obs_encoder_active(re)) {
 			auto old_enc = obs_output_get_video_encoder(replayOutput);
 			if (old_enc != re) {
-				obs_output_set_video_encoder(replayOutput, obs_encoder_get_ref(re));
-				obs_encoder_release(old_enc);
+				auto encoderRef = obs_encoder_get_ref(re);
+				obs_output_set_video_encoder(replayOutput, encoderRef);
+				obs_encoder_release(encoderRef);
 			}
 			enc_set = true;
 		}
@@ -6094,8 +6384,9 @@ void CanvasDock::StartReplayBuffer()
 					    obs_encoder_video(enc) == obs_canvas_get_video(canvas)) {
 						auto old_enc = obs_output_get_video_encoder(replayOutput);
 						if (old_enc != enc) {
-							obs_output_set_video_encoder(replayOutput, obs_encoder_get_ref(enc));
-							obs_encoder_release(old_enc);
+							auto encoderRef = obs_encoder_get_ref(enc);
+							obs_output_set_video_encoder(replayOutput, encoderRef);
+							obs_encoder_release(encoderRef);
 						}
 						enc_set = true;
 						break;
@@ -6109,10 +6400,10 @@ void CanvasDock::StartReplayBuffer()
 	if (!enc_set) {
 		auto old_enc = obs_output_get_video_encoder(replayOutput);
 		auto new_enc = GetRecordVideoEncoder();
-		if (old_enc != new_enc) {
+		if (new_enc && old_enc != new_enc) {
 			obs_output_set_video_encoder(replayOutput, new_enc);
-			obs_encoder_release(old_enc);
-		} else {
+		}
+		if (new_enc) {
 			obs_encoder_release(new_enc);
 		}
 	}
@@ -6322,7 +6613,9 @@ obs_encoder_t *CanvasDock::GetStreamVideoEncoder()
 
 	obs_encoder_t *se = nullptr;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		se = obs_output_get_video_encoder(it->output);
+		if (it->output) {
+			se = obs_output_get_video_encoder(it->output);
+		}
 		if (se) {
 			break;
 		}
@@ -6342,8 +6635,16 @@ obs_encoder_t *CanvasDock::GetStreamVideoEncoder()
 			video_encoder = obs_encoder_get_ref(re);
 		}
 	}
+	if (!video_encoder && enc_id) {
+		const QString encoderName = QStringLiteral("multi_output_stream_video_%1").arg(sessionId);
+		const QByteArray encoderNameUtf8 = encoderName.toUtf8();
+		video_encoder = obs_video_encoder_create(enc_id, encoderNameUtf8.constData(), nullptr, nullptr);
+	}
 	if (!video_encoder) {
-		video_encoder = obs_video_encoder_create(enc_id, "vertical_canvas_video_encoder", nullptr, nullptr);
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Could not create stream video encoder for session %s (encoder id: %s)",
+				 sessionId.toUtf8().constData(), enc_id ? enc_id : "(null)");
+		obs_data_release(video_settings);
+		return nullptr;
 	}
 
 	obs_encoder_update(video_encoder, video_settings);
@@ -6393,20 +6694,34 @@ obs_encoder_t *CanvasDock::GetRecordVideoEncoder()
 		}
 	}
 
-	if (!video_encoder && replayOutput) {
+	if (!video_encoder && enc_id && replayOutput) {
 		auto re = obs_output_get_video_encoder(replayOutput);
-		if (re && strcmp(enc_id, obs_encoder_get_id(re)) == 0) {
-			video_encoder = obs_encoder_get_ref(re);
+		if (re) {
+			if (strcmp(enc_id, obs_encoder_get_id(re)) == 0) {
+				video_encoder = obs_encoder_get_ref(re);
+			}
 		}
 	}
-	if (!video_encoder && recordOutput) {
+	if (!video_encoder && enc_id && recordOutput) {
 		auto re = obs_output_get_video_encoder(recordOutput);
-		if (re && strcmp(enc_id, obs_encoder_get_id(re)) == 0) {
-			video_encoder = obs_encoder_get_ref(re);
+		if (re) {
+			if (strcmp(enc_id, obs_encoder_get_id(re)) == 0) {
+				video_encoder = obs_encoder_get_ref(re);
+			}
 		}
+	}
+	if (!video_encoder && enc_id) {
+		const QString encoderName = QStringLiteral("multi_output_record_video_%1").arg(sessionId);
+		const QByteArray encoderNameUtf8 = encoderName.toUtf8();
+		video_encoder = obs_video_encoder_create(enc_id, encoderNameUtf8.constData(), nullptr, nullptr);
 	}
 	if (!video_encoder) {
-		video_encoder = obs_video_encoder_create(enc_id, "vertical_canvas_record_video_encoder", nullptr, nullptr);
+		if (settings) {
+			obs_data_release(settings);
+		}
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Could not create recording video encoder for session %s (encoder id: %s)",
+				 sessionId.toUtf8().constData(), enc_id ? enc_id : "(null)");
+		return nullptr;
 	}
 
 	if (settings) {
@@ -6415,25 +6730,39 @@ obs_encoder_t *CanvasDock::GetRecordVideoEncoder()
 	}
 
 	if (!record_advanced_settings) {
-		obs_output_t *main_output = obs_frontend_get_replay_buffer_output();
-		if (!main_output) {
-			main_output = obs_frontend_get_recording_output();
+		// Copy settings only from a valid profile encoder. The profile output is
+		// inspected read-only; it is never started or stopped by this plugin.
+		obs_output_t *profileOutput = obs_frontend_get_replay_buffer_output();
+		if (!profileOutput) {
+			profileOutput = obs_frontend_get_recording_output();
 		}
-		auto enc = obs_output_get_video_encoder(main_output);
-		obs_output_release(main_output);
-		obs_data_t *d = obs_encoder_get_settings(enc);
-		obs_encoder_update(video_encoder, d);
-		if (!recordVideoBitrate) {
-			recordVideoBitrate = (uint32_t)obs_data_get_int(d, "bitrate");
-		} else {
-			auto s = obs_encoder_get_settings(video_encoder);
-			if (recordVideoBitrate != obs_data_get_int(s, "bitrate")) {
-				obs_data_set_int(s, "bitrate", recordVideoBitrate);
-				obs_encoder_update(video_encoder, nullptr);
+		obs_encoder_t *profileEncoder = profileOutput ? obs_output_get_video_encoder(profileOutput) : nullptr;
+		if (profileOutput) {
+			obs_output_release(profileOutput);
+		}
+		if (profileEncoder) {
+			obs_data_t *profileSettings = obs_encoder_get_settings(profileEncoder);
+			if (profileSettings) {
+				obs_encoder_update(video_encoder, profileSettings);
+				if (!recordVideoBitrate) {
+					recordVideoBitrate = (uint32_t)obs_data_get_int(profileSettings, "bitrate");
+				} else {
+					obs_data_t *currentSettings = obs_encoder_get_settings(video_encoder);
+					if (currentSettings && recordVideoBitrate != obs_data_get_int(currentSettings, "bitrate")) {
+						obs_data_set_int(currentSettings, "bitrate", recordVideoBitrate);
+						obs_encoder_update(video_encoder, currentSettings);
+					}
+					if (currentSettings) {
+						obs_data_release(currentSettings);
+					}
+				}
+				obs_data_release(profileSettings);
 			}
-			obs_data_release(s);
+		} else {
+			multi_output_log(LOG_WARNING,
+					 "[Multi-Output Canvas] No active profile video encoder is available; using the session encoder defaults for session %s",
+					 sessionId.toUtf8().constData());
 		}
-		obs_data_release(d);
 	}
 	if (!video_output_stopped(obs_canvas_get_video(canvas))) {
 		switch (video_output_get_format(obs_canvas_get_video(canvas))) {
@@ -6456,7 +6785,7 @@ void CanvasDock::StopReplayBuffer()
 {
 	QMetaObject::invokeMethod(this, "OnReplayBufferStop", Q_ARG(int, OBS_OUTPUT_SUCCESS),
 				  Q_ARG(QString, QString::fromUtf8("")));
-	if (obs_output_active(replayOutput)) {
+	if (replayOutput && obs_output_active(replayOutput)) {
 		SendVendorEvent("backtrack_stopping");
 		obs_output_stop(replayOutput);
 	}
@@ -6485,7 +6814,7 @@ void CanvasDock::StreamButtonClicked()
 {
 	int active_count = 0;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			active_count++;
 		}
 	}
@@ -6501,7 +6830,7 @@ void CanvasDock::StreamButtonMultiMenu(QMenu *menu)
 	int active_count = 0;
 	menu->clear();
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		bool active = obs_output_active(it->output);
+		bool active = it->output && obs_output_active(it->output);
 		if (active) {
 			active_count++;
 		}
@@ -6528,19 +6857,37 @@ void CanvasDock::StreamButtonMultiMenu(QMenu *menu)
 
 void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 {
+	if (closingForRemoval || it == streamOutputs.end()) {
+		return;
+	}
+	if (it->output && obs_output_active(it->output)) {
+		multi_output_log(LOG_WARNING, "[Multi-Output Canvas] Ignoring duplicate start request for active stream '%s' in session %s",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
+	if (!it->service) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Cannot start stream '%s' in session %s: service is unavailable",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
 	CreateStreamOutput(it);
+	if (!it->output) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Cannot start stream '%s' in session %s: output creation failed",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
 	const bool started_video = StartVideo();
 	if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
-		blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
+		multi_output_log(LOG_INFO, "[Multi-Output Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
 		auto venc_name = obs_data_get_string(it->settings, "video_encoder");
 		if (!venc_name || venc_name[0] == '\0') {
 			//use main encoder
 			auto old_enc = obs_output_get_video_encoder(it->output);
 			auto new_enc = GetStreamVideoEncoder();
-			if (old_enc != new_enc) {
+			if (new_enc && old_enc != new_enc) {
 				obs_output_set_video_encoder(it->output, new_enc);
-				obs_encoder_release(old_enc);
-			} else {
+			}
+			if (new_enc) {
 				obs_encoder_release(new_enc);
 			}
 		} else {
@@ -6551,11 +6898,13 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 				obs_data_apply(s, ves);
 				obs_data_release(ves);
 			}
-			std::string video_encoder_name = "vertical_canvas_video_encoder_";
-			video_encoder_name += it->name;
+			std::string video_encoder_name =
+				"multi_output_video_" + sessionId.left(8).toStdString() + "_" + it->name;
 			auto venc = obs_video_encoder_create(venc_name, video_encoder_name.c_str(), s, nullptr);
 			obs_data_release(s);
-			obs_encoder_set_video(venc, obs_canvas_get_video(canvas));
+			if (venc) {
+				obs_encoder_set_video(venc, obs_canvas_get_video(canvas));
+			}
 			auto divisor = obs_data_get_int(it->settings, "frame_rate_divisor");
 			bool scale = obs_data_get_bool(it->settings, "scale");
 			void *handle = nullptr;
@@ -6592,10 +6941,10 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 				os_dlclose(handle);
 			}
 			auto old_enc = obs_output_get_video_encoder(it->output);
-			if (old_enc != venc) {
+			if (venc && old_enc != venc) {
 				obs_output_set_video_encoder(it->output, venc);
-				obs_encoder_release(old_enc);
-			} else {
+			}
+			if (venc) {
 				obs_encoder_release(venc);
 			}
 		}
@@ -6604,10 +6953,10 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 			//use main encoder
 			auto old_enc = obs_output_get_audio_encoder(it->output, 0);
 			auto new_enc = GetStreamAudioEncoder();
-			if (old_enc != new_enc) {
+			if (new_enc && old_enc != new_enc) {
 				obs_output_set_audio_encoder(it->output, new_enc, 0);
-				obs_encoder_release(old_enc);
-			} else {
+			}
+			if (new_enc) {
 				obs_encoder_release(new_enc);
 			}
 		} else {
@@ -6618,34 +6967,44 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 				obs_data_apply(s, aes);
 				obs_data_release(aes);
 			}
-			std::string audio_encoder_name = "vertical_canvas_audio_encoder_";
-			audio_encoder_name += it->name;
+			std::string audio_encoder_name =
+				"multi_output_audio_" + sessionId.left(8).toStdString() + "_" + it->name;
 			auto aenc = obs_audio_encoder_create(aenc_name, audio_encoder_name.c_str(), s,
 							     obs_data_get_int(it->settings, "audio_track"), nullptr);
 			obs_data_release(s);
-			obs_encoder_set_audio(aenc, obs_get_audio());
-			obs_output_set_audio_encoder(it->output, aenc, 0);
+			if (aenc) {
+				obs_encoder_set_audio(aenc, obs_get_audio());
+				obs_output_set_audio_encoder(it->output, aenc, 0);
+			}
 		}
 	} else {
-		blog(LOG_INFO, "[Vertical Canvas] Start output '%s'", it->name.c_str());
+		multi_output_log(LOG_INFO, "[Multi-Output Canvas] Start output '%s'", it->name.c_str());
 		auto old_enc = obs_output_get_video_encoder(it->output);
 		auto new_enc = GetStreamVideoEncoder();
-		if (old_enc != new_enc) {
+		if (new_enc && old_enc != new_enc) {
 			obs_output_set_video_encoder(it->output, new_enc);
-			obs_encoder_release(old_enc);
-		} else {
+		}
+		if (new_enc) {
 			obs_encoder_release(new_enc);
 		}
 		old_enc = obs_output_get_audio_encoder(it->output, 0);
 		new_enc = GetStreamAudioEncoder();
-		if (old_enc != new_enc) {
+		if (new_enc && old_enc != new_enc) {
 			obs_output_set_audio_encoder(it->output, new_enc, 0);
-			obs_encoder_release(old_enc);
-		} else {
+		}
+		if (new_enc) {
 			obs_encoder_release(new_enc);
 		}
 	}
 	it->stopping = false;
+	if (!obs_output_get_video_encoder(it->output)) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s without a video encoder",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		if (started_video) {
+			DestroyVideo();
+		}
+		return;
+	}
 	if (!obs_output_start(it->output)) {
 		if (started_video) {
 			DestroyVideo();
@@ -6660,6 +7019,21 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 
 void CanvasDock::CreateStreamOutput(std::vector<StreamServer>::iterator it)
 {
+	if (it == streamOutputs.end()) {
+		return;
+	}
+	if (it->output && obs_output_active(it->output)) {
+		multi_output_log(LOG_WARNING,
+				 "[Multi-Output Canvas] Refusing to recreate active stream '%s' in session %s",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
+	if (!it->service) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Cannot create stream '%s' in session %s: service is unavailable",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
 	auto s = obs_data_create();
 	obs_data_set_string(s, "server", it->stream_server.c_str());
 	obs_data_set_string(s, "key", it->stream_key.c_str());
@@ -6708,21 +7082,22 @@ void CanvasDock::CreateStreamOutput(std::vector<StreamServer>::iterator it)
 	}
 	if (!it->output || strcmp(type, obs_output_get_id(it->output)) != 0) {
 		if (it->output) {
-			if (obs_output_active(it->output)) {
-				obs_output_stop(it->output);
-			}
-			auto old_enc = obs_output_get_video_encoder(it->output);
-			auto old_audio_enc = obs_output_get_audio_encoder(it->output, 0);
+			// This function refuses to touch active outputs above, so releasing
+			// the old inactive output cannot race its stop callback.
 			obs_output_release(it->output);
-			obs_encoder_release(old_enc);
-			obs_encoder_release(old_audio_enc);
+			it->output = nullptr;
 		}
-		std::string name = "vertical_canvas_stream";
+		std::string name = "multi_output_stream_" + sessionId.left(8).toStdString();
 		if (!it->name.empty()) {
 			name += "_";
 			name += it->name;
 		}
 		it->output = obs_output_create(type, name.c_str(), nullptr, nullptr);
+		if (!it->output) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] OBS could not create stream output type '%s' for session %s",
+					 type, sessionId.toUtf8().constData());
+			return;
+		}
 		obs_output_set_service(it->output, it->service);
 	}
 	config_t *config = obs_frontend_get_profile_config();
@@ -6743,6 +7118,9 @@ void CanvasDock::CreateStreamOutput(std::vector<StreamServer>::iterator it)
 		obs_output_set_delay(it->output, useDelay ? delaySec : 0, preserveDelay ? OBS_OUTPUT_DELAY_PRESERVE : 0);
 	}
 
+	if (!it->output) {
+		return;
+	}
 	signal_handler_t *signal = obs_output_get_signal_handler(it->output);
 	signal_handler_disconnect(signal, "start", stream_output_start, this);
 	signal_handler_disconnect(signal, "stop", stream_output_stop, this);
@@ -6813,7 +7191,9 @@ obs_encoder_t *CanvasDock::GetStreamAudioEncoder()
 	obs_encoder_t *audio_encoder = nullptr;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
 		if (!audio_encoder) {
-			audio_encoder = obs_output_get_audio_encoder(it->output, 0);
+			if (it->output) {
+				audio_encoder = obs_output_get_audio_encoder(it->output, 0);
+			}
 		}
 		if (audio_encoder) {
 			audio_encoder = obs_encoder_get_ref(audio_encoder);
@@ -6821,11 +7201,21 @@ obs_encoder_t *CanvasDock::GetStreamAudioEncoder()
 		}
 	}
 	if (!audio_encoder) {
+		const QString encoderName = QStringLiteral("multi_output_stream_audio_%1").arg(sessionId);
+		const QByteArray encoderNameUtf8 = encoderName.toUtf8();
 		audio_encoder =
-			obs_audio_encoder_create("ffmpeg_aac", "vertical_canvas_audio_encoder", audio_settings, mix_idx, nullptr);
+			obs_audio_encoder_create("ffmpeg_aac", encoderNameUtf8.constData(), audio_settings, mix_idx, nullptr);
+		if (!audio_encoder) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Could not create stream audio encoder for session %s",
+					 sessionId.toUtf8().constData());
+			obs_data_release(audio_settings);
+			return nullptr;
+		}
 		obs_encoder_set_audio(audio_encoder, obs_get_audio());
 		for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-			obs_output_set_audio_encoder(it->output, obs_encoder_get_ref(audio_encoder), 0);
+			if (it->output) {
+				obs_output_set_audio_encoder(it->output, audio_encoder, 0);
+			}
 		}
 	} else {
 		obs_encoder_update(audio_encoder, audio_settings);
@@ -6836,9 +7226,12 @@ obs_encoder_t *CanvasDock::GetStreamAudioEncoder()
 
 void CanvasDock::StartStream()
 {
+	if (closingForRemoval) {
+		return;
+	}
 	bool to_start = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			return;
 		}
 		if (it->enabled) {
@@ -6846,7 +7239,7 @@ void CanvasDock::StartStream()
 		}
 	}
 	if (!to_start) {
-		blog(LOG_WARNING, "[Vertical Canvas] No stream output to start");
+		multi_output_log(LOG_WARNING, "[Multi-Output Canvas] No stream output to start");
 		QMetaObject::invokeMethod(this, "OnStreamStop", Q_ARG(int, OBS_OUTPUT_SUCCESS),
 					  Q_ARG(QString, QString::fromUtf8("")), Q_ARG(QString, QString::fromUtf8("")),
 					  Q_ARG(QString, QString::fromUtf8("")));
@@ -6864,6 +7257,11 @@ void CanvasDock::StartStream()
 		if (!it->enabled) {
 			continue;
 		}
+		if (!it->service) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Skipping stream '%s' in session %s: service is unavailable",
+					 it->name.c_str(), sessionId.toUtf8().constData());
+			continue;
+		}
 		auto s = obs_data_create();
 		obs_data_set_string(s, "server", it->stream_server.c_str());
 		obs_data_set_string(s, "key", it->stream_key.c_str());
@@ -6875,8 +7273,13 @@ void CanvasDock::StartStream()
 		obs_data_release(s);
 
 		CreateStreamOutput(it);
+		if (!it->output) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Skipping stream '%s' in session %s: output creation failed",
+					 it->name.c_str(), sessionId.toUtf8().constData());
+			continue;
+		}
 		if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
-			blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
+			multi_output_log(LOG_INFO, "[Multi-Output Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
 			auto venc_name = obs_data_get_string(it->settings, "video_encoder");
 			if (!venc_name || venc_name[0] == '\0') {
 				//use main encoder
@@ -6886,10 +7289,10 @@ void CanvasDock::StartStream()
 					video_encoder = obs_encoder_get_ref(video_encoder);
 				}
 				auto old_enc = obs_output_get_video_encoder(it->output);
-				if (old_enc != video_encoder) {
+				if (video_encoder && old_enc != video_encoder) {
 					obs_output_set_video_encoder(it->output, video_encoder);
-					obs_encoder_release(old_enc);
-				} else {
+				}
+				if (video_encoder) {
 					obs_encoder_release(video_encoder);
 				}
 			} else {
@@ -6900,11 +7303,13 @@ void CanvasDock::StartStream()
 					obs_data_apply(ves_apply, ves);
 					obs_data_release(ves);
 				}
-				std::string video_encoder_name = "vertical_canvas_video_encoder_";
-				video_encoder_name += it->name;
+				std::string video_encoder_name =
+					"multi_output_video_" + sessionId.left(8).toStdString() + "_" + it->name;
 				auto venc = obs_video_encoder_create(venc_name, video_encoder_name.c_str(), ves_apply, nullptr);
 				obs_data_release(ves_apply);
-				obs_encoder_set_video(venc, obs_canvas_get_video(canvas));
+				if (venc) {
+					obs_encoder_set_video(venc, obs_canvas_get_video(canvas));
+				}
 				auto divisor = obs_data_get_int(it->settings, "frame_rate_divisor");
 				bool scale = obs_data_get_bool(it->settings, "scale");
 				void *handle = nullptr;
@@ -6940,9 +7345,10 @@ void CanvasDock::StartStream()
 				if (handle) {
 					os_dlclose(handle);
 				}
-				auto old_enc = obs_output_get_video_encoder(it->output);
-				obs_output_set_video_encoder(it->output, venc);
-				obs_encoder_release(old_enc);
+				if (venc) {
+					obs_output_set_video_encoder(it->output, venc);
+					obs_encoder_release(venc);
+				}
 			}
 			auto aenc_name = obs_data_get_string(it->settings, "audio_encoder");
 			if (!aenc_name || aenc_name[0] == '\0') {
@@ -6953,10 +7359,10 @@ void CanvasDock::StartStream()
 					audio_encoder = obs_encoder_get_ref(audio_encoder);
 				}
 				auto old_enc = obs_output_get_audio_encoder(it->output, 0);
-				if (old_enc != audio_encoder) {
+				if (audio_encoder && old_enc != audio_encoder) {
 					obs_output_set_audio_encoder(it->output, audio_encoder, 0);
-					obs_encoder_release(old_enc);
-				} else {
+				}
+				if (audio_encoder) {
 					obs_encoder_release(audio_encoder);
 				}
 			} else {
@@ -6967,28 +7373,29 @@ void CanvasDock::StartStream()
 					obs_data_apply(aes_apply, aes);
 					obs_data_release(aes);
 				}
-				std::string audio_encoder_name = "vertical_canvas_audio_encoder_";
-				audio_encoder_name += it->name;
+				std::string audio_encoder_name =
+					"multi_output_audio_" + sessionId.left(8).toStdString() + "_" + it->name;
 				auto aenc = obs_audio_encoder_create(aenc_name, audio_encoder_name.c_str(), aes_apply,
 								     obs_data_get_int(it->settings, "audio_track"), nullptr);
 				obs_data_release(aes_apply);
-				obs_encoder_set_audio(aenc, obs_get_audio());
-				auto old_enc = obs_output_get_audio_encoder(it->output, 0);
-				obs_output_set_audio_encoder(it->output, aenc, 0);
-				obs_encoder_release(old_enc);
+				if (aenc) {
+					obs_encoder_set_audio(aenc, obs_get_audio());
+					obs_output_set_audio_encoder(it->output, aenc, 0);
+					obs_encoder_release(aenc);
+				}
 			}
 		} else {
-			blog(LOG_INFO, "[Vertical Canvas] Start output '%s'", it->name.c_str());
+			multi_output_log(LOG_INFO, "[Multi-Output Canvas] Start output '%s'", it->name.c_str());
 			if (!video_encoder) {
 				video_encoder = GetStreamVideoEncoder();
 			} else {
 				video_encoder = obs_encoder_get_ref(video_encoder);
 			}
 			auto old_enc = obs_output_get_video_encoder(it->output);
-			if (old_enc != video_encoder) {
+			if (video_encoder && old_enc != video_encoder) {
 				obs_output_set_video_encoder(it->output, video_encoder);
-				obs_encoder_release(old_enc);
-			} else {
+			}
+			if (video_encoder) {
 				obs_encoder_release(video_encoder);
 			}
 			if (!audio_encoder) {
@@ -6997,10 +7404,10 @@ void CanvasDock::StartStream()
 				audio_encoder = obs_encoder_get_ref(audio_encoder);
 			}
 			old_enc = obs_output_get_audio_encoder(it->output, 0);
-			if (old_enc != audio_encoder) {
+			if (audio_encoder && old_enc != audio_encoder) {
 				obs_output_set_audio_encoder(it->output, audio_encoder, 0);
-				obs_encoder_release(old_enc);
-			} else {
+			}
+			if (audio_encoder) {
 				obs_encoder_release(audio_encoder);
 			}
 		}
@@ -7011,7 +7418,12 @@ void CanvasDock::StartStream()
 	config_t *config = obs_frontend_get_profile_config();
 	bool success = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (!it->enabled) {
+		if (!it->enabled || !it->output) {
+			continue;
+		}
+		if (!obs_output_get_video_encoder(it->output)) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s without a video encoder",
+					 it->name.c_str(), sessionId.toUtf8().constData());
 			continue;
 		}
 		if (config) {
@@ -7032,7 +7444,7 @@ void CanvasDock::StartStream()
 		}
 	}
 	if (!success && started_video) {
-		obs_canvas_set_channel(canvas, 0, nullptr);
+		DestroyVideo();
 	}
 }
 
@@ -7041,7 +7453,7 @@ void CanvasDock::StopStream()
 	streamButton->setChecked(false);
 	bool done = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			obs_output_stop(it->output);
 			done = true;
 		}
@@ -7099,8 +7511,9 @@ void CanvasDock::DestroyVideo()
 		}
 	}
 
-	if (obs_output_active(replayOutput) || obs_output_active(recordOutput) ||
-	    (obs_output_active(virtualCamOutput) && multiCanvasVideo == nullptr)) {
+	if ((replayOutput && obs_output_active(replayOutput)) ||
+	    (recordOutput && obs_output_active(recordOutput)) ||
+	    (virtualCamOutput && obs_output_active(virtualCamOutput) && multiCanvasVideo == nullptr)) {
 		return;
 	}
 
@@ -7117,6 +7530,9 @@ void CanvasDock::DestroyVideo()
 		if (it->output && obs_output_get_video_encoder(it->output)) {
 			obs_encoder_set_video(obs_output_get_video_encoder(it->output), nullptr);
 		}
+	}
+	if ((!sessionVisible || preview_disabled || closingForRemoval) && !HasActiveOutputs() && projectors.empty()) {
+		obs_canvas_set_channel(canvas, 0, nullptr);
 	}
 }
 
@@ -7143,7 +7559,7 @@ std::vector<QString> CanvasDock::GetScenes()
 bool CanvasDock::StreamingActive()
 {
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			return true;
 		}
 	}
@@ -7152,22 +7568,24 @@ bool CanvasDock::StreamingActive()
 
 bool CanvasDock::RecordingActive()
 {
-	return obs_output_active(recordOutput);
+	return recordOutput && obs_output_active(recordOutput);
 }
 
 bool CanvasDock::BacktrackActive()
 {
-	return obs_output_active(replayOutput);
+	return replayOutput && obs_output_active(replayOutput);
 }
 
 bool CanvasDock::VirtualCameraActive()
 {
-	return obs_output_active(virtualCamOutput);
+	return virtualCamOutput && obs_output_active(virtualCamOutput);
 }
 
 obs_data_t *CanvasDock::SaveSettings()
 {
 	auto save_data = obs_data_create();
+	obs_data_set_string(save_data, "session_id", sessionId.toUtf8().constData());
+	obs_data_set_string(save_data, "session_name", sessionName.toUtf8().constData());
 	if (!currentSceneName.isEmpty()) {
 		auto cs = currentSceneName.toUtf8();
 		obs_data_set_string(save_data, "current_scene", cs.constData());
@@ -7321,6 +7739,57 @@ void CanvasDock::StopOutputs()
 	}
 }
 
+void CanvasDock::SetSessionVisible(bool visible)
+{
+	sessionVisible = visible && !closingForRemoval;
+	if (sessionVisible && !preview_disabled) {
+		const bool videoReady = StartVideo();
+		obs_display_set_enabled(preview->GetDisplay(), videoReady);
+		return;
+	}
+	obs_display_set_enabled(preview->GetDisplay(), false);
+	if (!HasActiveOutputs() && canvas) {
+		DestroyVideo();
+		obs_canvas_set_channel(canvas, 0, nullptr);
+	}
+}
+
+void CanvasDock::RequestStopForClose()
+{
+	if (closingForRemoval) {
+		return;
+	}
+	closingForRemoval = true;
+	SetSessionVisible(false);
+	if (statusLabel) {
+		statusLabel->setText(QString::fromUtf8(obs_module_text("StoppingProduction")));
+	}
+	// Prevent the replay-buffer policy from restarting an output while the
+	// session is being removed.
+	replayAlwaysOn = false;
+	startReplay = false;
+	StopRecord();
+	StopStream();
+	StopReplayBuffer();
+	StopVirtualCam();
+}
+
+bool CanvasDock::HasActiveOutputs() const
+{
+	if ((recordOutput && obs_output_active(recordOutput)) ||
+	    (replayOutput && obs_output_active(replayOutput)) ||
+	    (virtualCamOutput && obs_output_active(virtualCamOutput))) {
+		return true;
+	}
+	for (const auto &stream : streamOutputs) {
+		if (stream.output && obs_output_active(stream.output)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+
 void CanvasDock::LoadScenes()
 {
 	clearing = false;
@@ -7341,7 +7810,9 @@ void CanvasDock::LoadScenes()
 		scenesDock->sceneList->clear();
 	}
 
-	StartVideo();
+	if (!EnsureCanvas()) {
+		return;
+	}
 
 	obs_canvas_enum_scenes(
 		canvas,
@@ -7901,6 +8372,8 @@ void CanvasDock::FinishLoading()
 
 void CanvasDock::OnRecordStart()
 {
+	multi_output_log(LOG_INFO, "[Multi-Output Canvas] Recording started for session %s",
+			 sessionId.toUtf8().constData());
 	recordButton->setChecked(true);
 	recordButton->setIcon(recordActiveIcon);
 	recordButton->setText("00:00");
@@ -7910,43 +8383,28 @@ void CanvasDock::OnRecordStart()
 
 void CanvasDock::TryRemux(QString path)
 {
-	const obs_encoder_t *videoEncoder = nullptr;
-	obs_output_t *ro = obs_frontend_get_recording_output();
-	if (ro) {
-		videoEncoder = obs_output_get_video_encoder(ro);
-		obs_output_release(ro);
-	}
+	// Inspect this session's encoder. Never start/stop OBS's global replay or
+	// recording outputs just to discover whether this session's file can remux.
+	obs_encoder_t *videoEncoder = recordOutput ? obs_output_get_video_encoder(recordOutput) : nullptr;
 	if (!videoEncoder) {
-		if (!config_get_bool(obs_frontend_get_profile_config(), "Video", "AutoRemux")) {
-			return;
+		if (config_get_bool(obs_frontend_get_profile_config(), "Video", "AutoRemux")) {
+			multi_output_log(LOG_WARNING,
+			     "[Multi-Output Canvas] Skipping automatic remux for session %s: no session video encoder is available",
+			     sessionId.toUtf8().constData());
 		}
+		return;
 	}
-	if (!videoEncoder) {
-		obs_frontend_replay_buffer_start();
-		obs_frontend_replay_buffer_stop();
-		ro = obs_frontend_get_recording_output();
-		if (ro) {
-			videoEncoder = obs_output_get_video_encoder(ro);
-			obs_output_release(ro);
-		}
-	}
-	if (!videoEncoder) {
-		obs_frontend_recording_start();
-		obs_frontend_recording_stop();
-		ro = obs_frontend_get_recording_output();
-		if (ro) {
-			videoEncoder = obs_output_get_video_encoder(ro);
-			obs_output_release(ro);
-		}
-	}
-	if (videoEncoder) {
-		const auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
-		QMetaObject::invokeMethod(main_window, "RecordingFileChanged", Q_ARG(QString, path));
-	}
+	// obs_output_get_video_encoder() returns a borrowed pointer.
+
+	const auto main_window = static_cast<QMainWindow *>(obs_frontend_get_main_window());
+	QMetaObject::invokeMethod(main_window, "RecordingFileChanged", Q_ARG(QString, path));
 }
 
 void CanvasDock::OnRecordStop(int code, QString last_error)
 {
+	multi_output_log(code == OBS_OUTPUT_SUCCESS ? LOG_INFO : LOG_ERROR,
+			 "[Multi-Output Canvas] Recording stopped for session %s with code=%d error='%s'",
+			 sessionId.toUtf8().constData(), code, last_error.toUtf8().constData());
 	recordButton->setChecked(false);
 	recordButton->setIcon(recordInactiveIcon);
 	recordButton->setText("");
@@ -7966,9 +8424,9 @@ void CanvasDock::HandleRecordError(int code, QString last_error)
 {
 	if (code != OBS_OUTPUT_SUCCESS) {
 		if (!last_error.isEmpty()) {
-			blog(LOG_WARNING, "[Vertical Canvas] record stop error %s", last_error.toUtf8().constData());
+			multi_output_log(LOG_WARNING, "[Multi-Output Canvas] record stop error %s", last_error.toUtf8().constData());
 		} else {
-			blog(LOG_WARNING, "[Vertical Canvas] record stop error %i", code);
+			multi_output_log(LOG_WARNING, "[Multi-Output Canvas] record stop error %i", code);
 		}
 	}
 	if (code == OBS_OUTPUT_UNSUPPORTED && isVisible()) {
@@ -8036,7 +8494,7 @@ void CanvasDock::OnStreamStop(int code, QString last_error, QString stream_serve
 	bool active = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
 		if (stream_server == QString::fromUtf8(it->stream_server) && stream_key == QString::fromUtf8(it->stream_key)) {
-		} else if (obs_output_active(it->output)) {
+		} else if (it->output && obs_output_active(it->output)) {
 			active = true;
 		}
 	}
@@ -8094,9 +8552,9 @@ void CanvasDock::OnStreamStop(int code, QString last_error, QString stream_serve
 	}
 	if (code != OBS_OUTPUT_SUCCESS) {
 		if (use_last_error && !last_error.isEmpty()) {
-			blog(LOG_WARNING, "[Vertical Canvas] stream stop error %s", last_error.toUtf8().constData());
+			multi_output_log(LOG_WARNING, "[Multi-Output Canvas] stream stop error %s", last_error.toUtf8().constData());
 		} else {
-			blog(LOG_WARNING, "[Vertical Canvas] stream stop error %i", code);
+			multi_output_log(LOG_WARNING, "[Multi-Output Canvas] stream stop error %i", code);
 		}
 	}
 	if (encode_error) {
@@ -8194,7 +8652,7 @@ bool CanvasDock::start_virtual_cam_hotkey(void *data, obs_hotkey_pair_id id, obs
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (obs_output_active(d->virtualCamOutput)) {
+	if (d->virtualCamOutput && obs_output_active(d->virtualCamOutput)) {
 		return false;
 	}
 	QMetaObject::invokeMethod(d, "VirtualCamButtonClicked");
@@ -8209,7 +8667,7 @@ bool CanvasDock::stop_virtual_cam_hotkey(void *data, obs_hotkey_pair_id id, obs_
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->virtualCamOutput)) {
+	if (!d->virtualCamOutput || !obs_output_active(d->virtualCamOutput)) {
 		return false;
 	}
 	QMetaObject::invokeMethod(d, "VirtualCamButtonClicked");
@@ -8224,7 +8682,7 @@ bool CanvasDock::start_recording_hotkey(void *data, obs_hotkey_pair_id id, obs_h
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (obs_output_active(d->recordOutput)) {
+	if (d->recordOutput && obs_output_active(d->recordOutput)) {
 		return false;
 	}
 	QMetaObject::invokeMethod(d, "RecordButtonClicked");
@@ -8239,7 +8697,7 @@ bool CanvasDock::stop_recording_hotkey(void *data, obs_hotkey_pair_id id, obs_ho
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->recordOutput)) {
+	if (!d->recordOutput || !obs_output_active(d->recordOutput)) {
 		return false;
 	}
 	QMetaObject::invokeMethod(d, "RecordButtonClicked");
@@ -8255,7 +8713,7 @@ bool CanvasDock::start_streaming_hotkey(void *data, obs_hotkey_pair_id id, obs_h
 	}
 	const auto d = static_cast<CanvasDock *>(data);
 	for (auto it = d->streamOutputs.begin(); it != d->streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			return false;
 		}
 	}
@@ -8273,7 +8731,7 @@ bool CanvasDock::stop_streaming_hotkey(void *data, obs_hotkey_pair_id id, obs_ho
 	const auto d = static_cast<CanvasDock *>(data);
 	bool found = false;
 	for (auto it = d->streamOutputs.begin(); it != d->streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			found = true;
 		}
 	}
@@ -8292,7 +8750,7 @@ bool CanvasDock::pause_recording_hotkey(void *data, obs_hotkey_pair_id id, obs_h
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->recordOutput) || obs_output_paused(d->recordOutput)) {
+	if (!d->recordOutput || !obs_output_active(d->recordOutput) || obs_output_paused(d->recordOutput)) {
 		return false;
 	}
 	obs_output_pause(d->recordOutput, true);
@@ -8307,7 +8765,7 @@ bool CanvasDock::unpause_recording_hotkey(void *data, obs_hotkey_pair_id id, obs
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->recordOutput) || !obs_output_paused(d->recordOutput)) {
+	if (!d->recordOutput || !obs_output_active(d->recordOutput) || !obs_output_paused(d->recordOutput)) {
 		return false;
 	}
 	obs_output_pause(d->recordOutput, false);
@@ -8326,7 +8784,8 @@ bool CanvasDock::show_preview_hotkey(void *data, obs_hotkey_pair_id id, obs_hotk
 		return false;
 	}
 	d->preview_disabled = false;
-	obs_display_set_enabled(d->preview->GetDisplay(), true);
+	const bool videoReady = d->sessionVisible && d->StartVideo();
+	obs_display_set_enabled(d->preview->GetDisplay(), videoReady && !d->closingForRemoval);
 	d->preview->setVisible(true);
 	d->previewDisabledWidget->setVisible(false);
 
@@ -8346,6 +8805,10 @@ bool CanvasDock::hide_preview_hotkey(void *data, obs_hotkey_pair_id id, obs_hotk
 	}
 	d->preview_disabled = true;
 	obs_display_set_enabled(d->preview->GetDisplay(), false);
+	if (!d->HasActiveOutputs() && d->projectors.empty() && d->canvas) {
+		d->DestroyVideo();
+		obs_canvas_set_channel(d->canvas, 0, nullptr);
+	}
 	d->preview->setVisible(false);
 	d->previewDisabledWidget->setVisible(true);
 	return true;
@@ -8359,7 +8822,7 @@ void CanvasDock::recording_chapter_hotkey(void *data, obs_hotkey_id id, obs_hotk
 		return;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->recordOutput)) {
+	if (!d->recordOutput || !obs_output_active(d->recordOutput)) {
 		return;
 	}
 	proc_handler_t *ph = obs_output_get_proc_handler(d->recordOutput);
@@ -8377,7 +8840,7 @@ void CanvasDock::recording_split_hotkey(void *data, obs_hotkey_id id, obs_hotkey
 		return;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->recordOutput)) {
+	if (!d->recordOutput || !obs_output_active(d->recordOutput)) {
 		return;
 	}
 	proc_handler_t *ph = obs_output_get_proc_handler(d->recordOutput);
@@ -8738,22 +9201,22 @@ void CanvasDock::ApiInfo(QString info)
 void CanvasDock::ProfileChanged()
 {
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			return;
 		}
 	}
 
-	if (obs_output_active(recordOutput)) {
+	if (recordOutput && obs_output_active(recordOutput)) {
 		return;
 	}
 
-	if (obs_output_active(replayOutput)) {
+	if (replayOutput && obs_output_active(replayOutput)) {
 		obs_output_stop(replayOutput);
 		restart_video = true;
 		return;
 	}
 
-	bool virtual_cam_active = obs_output_active(virtualCamOutput);
+	bool virtual_cam_active = virtualCamOutput && obs_output_active(virtualCamOutput);
 	if (virtual_cam_active) {
 		StopVirtualCam();
 	}
@@ -9006,15 +9469,12 @@ bool CanvasDock::LoadStreamOutputs(obs_data_array_t *outputs)
 			obs_data_release(item);
 		}
 		if (!found) {
-			if (obs_output_active(it->output)) {
+			if (it->output && obs_output_active(it->output)) {
 				obs_output_stop(it->output);
 			}
-			auto old_enc = obs_output_get_video_encoder(it->output);
-			auto old_audio_enc = obs_output_get_audio_encoder(it->output, 0);
 			obs_output_release(it->output);
 			obs_service_release(it->service);
-			obs_encoder_release(old_enc);
-			obs_encoder_release(old_audio_enc);
+
 			obs_data_release(it->settings);
 			it = streamOutputs.erase(it);
 		} else {
@@ -9044,8 +9504,8 @@ bool CanvasDock::LoadStreamOutputs(obs_data_array_t *outputs)
 		if (ss.enabled) {
 			enabled_count++;
 		}
-		std::string service_name = "vertical_canvas_stream_service_";
-		service_name += std::to_string(i);
+		std::string service_name =
+			"multi_output_stream_service_" + sessionId.left(8).toStdString() + "_" + std::to_string(i);
 		bool whip = strstr(ss.stream_server.c_str(), "whip") != nullptr;
 		ss.service = obs_service_create(whip ? "whip_custom" : "rtmp_custom", service_name.c_str(), nullptr, nullptr);
 		ss.settings = item;
@@ -9076,6 +9536,9 @@ obs_data_array_t *CanvasDock::SaveStreamOutputs()
 
 void CanvasDock::StartStreamOutput(std::string name)
 {
+	if (closingForRemoval) {
+		return;
+	}
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); it++) {
 		if (it->name == name) {
 			StartStreamOutput(it);
@@ -9111,7 +9574,7 @@ void CanvasDock::UpdateMulti()
 	int enabled_count = 0;
 	int active_count = 0;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); it++) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			active_count++;
 		}
 		if (it->enabled) {
@@ -9175,12 +9638,12 @@ void CanvasDock::save_load(obs_data_t *save_data, bool saving, void *param)
 
 void CanvasDock::LogScenes()
 {
-	blog(LOG_INFO, "------------------------------------------------");
-	blog(LOG_INFO, "[Aitum Vertical] Canvas '%s' scenes:", obs_canvas_get_name(canvas));
+	multi_output_log(LOG_INFO, "------------------------------------------------");
+	multi_output_log(LOG_INFO, "[Aitum Vertical] Canvas '%s' scenes:", obs_canvas_get_name(canvas));
 	if (scenesDock && scenesDock->sceneList) {
 		for (int j = 0; j < scenesDock->sceneList->count(); j++) {
 			auto item = scenesDock->sceneList->item(j);
-			blog(LOG_INFO, "- scene '%s':", item->text().toUtf8().constData());
+			multi_output_log(LOG_INFO, "- scene '%s':", item->text().toUtf8().constData());
 			auto scene = obs_canvas_get_scene_by_name(canvas, item->text().toUtf8().constData());
 			obs_scene_enum_items(scene, LogSceneItem, (void *)(intptr_t)1);
 			obs_source_enum_filters(obs_scene_get_source(scene), LogFilter, (void *)(intptr_t)1);
@@ -9190,14 +9653,14 @@ void CanvasDock::LogScenes()
 	} else if (scenesCombo) {
 		for (int j = 0; j < scenesCombo->count(); j++) {
 			auto scene_name = scenesCombo->itemText(j);
-			blog(LOG_INFO, "- scene '%s':", scene_name.toUtf8().constData());
+			multi_output_log(LOG_INFO, "- scene '%s':", scene_name.toUtf8().constData());
 			auto scene = obs_canvas_get_scene_by_name(canvas, scene_name.toUtf8().constData());
 			obs_scene_enum_items(scene, LogSceneItem, (void *)(intptr_t)1);
 			obs_source_enum_filters(obs_scene_get_source(scene), LogFilter, (void *)(intptr_t)1);
 			obs_scene_release(scene);
 		}
 	}
-	blog(LOG_INFO, "------------------------------------------------");
+	multi_output_log(LOG_INFO, "------------------------------------------------");
 }
 
 bool CanvasDock::LogSceneItem(obs_scene_t *, obs_sceneitem_t *item, void *v_val)
@@ -9212,13 +9675,13 @@ bool CanvasDock::LogSceneItem(obs_scene_t *, obs_sceneitem_t *item, void *v_val)
 		indent += "    ";
 	}
 
-	blog(LOG_INFO, "%s- source: '%s' (%s)", indent.c_str(), name, id);
+	multi_output_log(LOG_INFO, "%s- source: '%s' (%s)", indent.c_str(), name, id);
 
 	if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
 		const uint32_t all_mixers = (1 << MAX_AUDIO_MIXES) - 1;
 		uint32_t mixers = obs_source_get_audio_mixers(source);
 		if (mixers == 0) {
-			blog(LOG_INFO, "    %s- audio tracks: none", indent.c_str());
+			multi_output_log(LOG_INFO, "    %s- audio tracks: none", indent.c_str());
 		} else if ((mixers & all_mixers) != all_mixers) {
 			std::string tracks;
 			for (uint32_t i = 0; i < MAX_AUDIO_MIXES; i++) {
@@ -9227,19 +9690,19 @@ bool CanvasDock::LogSceneItem(obs_scene_t *, obs_sceneitem_t *item, void *v_val)
 					tracks += std::to_string(i + 1);
 				}
 			}
-			blog(LOG_INFO, "    %s- audio tracks:%s", indent.c_str(), tracks.c_str());
+			multi_output_log(LOG_INFO, "    %s- audio tracks:%s", indent.c_str(), tracks.c_str());
 		}
 #if LIBOBS_API_VER >= MAKE_SEMANTIC_VERSION(33, 0, 0)
 		bool monitoring = obs_source_get_monitoring_enabled(source);
 		if (monitoring) {
-			blog(LOG_INFO, "    %s- monitoring: enabled", indent.c_str());
+			multi_output_log(LOG_INFO, "    %s- monitoring: enabled", indent.c_str());
 		}
 #else
 		obs_monitoring_type monitoring_type = obs_source_get_monitoring_type(source);
 		if (monitoring_type != OBS_MONITORING_TYPE_NONE) {
 			const char *type = (monitoring_type == OBS_MONITORING_TYPE_MONITOR_ONLY) ? "monitor only"
 												 : "monitor and output";
-			blog(LOG_INFO, "    %s- monitoring: %s", indent.c_str(), type);
+			multi_output_log(LOG_INFO, "    %s- monitoring: %s", indent.c_str(), type);
 		}
 #endif
 	}
@@ -9249,10 +9712,10 @@ bool CanvasDock::LogSceneItem(obs_scene_t *, obs_sceneitem_t *item, void *v_val)
 	obs_source_t *show_tn = obs_sceneitem_get_transition(item, true);
 	obs_source_t *hide_tn = obs_sceneitem_get_transition(item, false);
 	if (show_tn) {
-		blog(LOG_INFO, "    %s- show: '%s' (%s)", indent.c_str(), obs_source_get_name(show_tn), obs_source_get_id(show_tn));
+		multi_output_log(LOG_INFO, "    %s- show: '%s' (%s)", indent.c_str(), obs_source_get_name(show_tn), obs_source_get_id(show_tn));
 	}
 	if (hide_tn) {
-		blog(LOG_INFO, "    %s- hide: '%s' (%s)", indent.c_str(), obs_source_get_name(hide_tn), obs_source_get_id(hide_tn));
+		multi_output_log(LOG_INFO, "    %s- hide: '%s' (%s)", indent.c_str(), obs_source_get_name(hide_tn), obs_source_get_id(hide_tn));
 	}
 
 	if (obs_sceneitem_is_group(item)) {
@@ -9272,7 +9735,7 @@ void CanvasDock::LogFilter(obs_source_t *, obs_source_t *filter, void *v_val)
 		indent += "    ";
 	}
 
-	blog(LOG_INFO, "%s- filter: '%s' (%s)", indent.c_str(), name, id);
+	multi_output_log(LOG_INFO, "%s- filter: '%s' (%s)", indent.c_str(), name, id);
 }
 
 void CanvasDock::AskUpdate()
@@ -9323,9 +9786,9 @@ void CanvasDock::AskUpdate()
 		}
 		obs_data_set_int(config, "skip_version", sv);
 		if (obs_data_save_json_safe(config, path, "tmp", "bak")) {
-			blog(LOG_INFO, "[Vertical Canvas] Saved settings");
+			multi_output_log(LOG_INFO, "[Multi-Output Canvas] Saved settings");
 		} else {
-			blog(LOG_ERROR, "[Vertical Canvas] Failed saving settings");
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed saving settings");
 		}
 	}
 	obs_data_release(config);

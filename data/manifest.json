@@ -1,15 +1,18 @@
 {
-    "display_name": "Aitum Vertical",
-    "id": "a532a044-39bd-438f-885a-960bfdfc5475",
-    "version": "1.6.9",
-    "authors": ["Aitum", "Exeldro"],
-    "name": "vertical-canvas",
-    "description": "A vertical canvas plugin for OBS.",
-    "long_description": "Plugin for OBS Studio to add vertical canvas by Aitum",
+    "display_name": "Multi-Output Canvas",
+    "id": "9b90f531-e8ff-4afa-b400-5fb0f35458bb",
+    "version": "0.1.0",
+    "authors": [
+        "Aitum",
+        "Community fork"
+    ],
+    "name": "multi-output-canvas",
+    "description": "Independent production sessions and multiple output canvases for OBS Studio.",
+    "long_description": "Experimental community fork of Aitum Vertical Canvas, evolving it into a multi-output production manager for OBS Studio.",
     "urls": {
-        "repository": "https://github.com/Aitum/obs-vertical-canvas",
-        "website": "https://aitum.tv/products/vertical",
-        "support": "https://aitum.tv/support"
+        "repository": "https://github.com/leaenojqdo/obs-vertical-canvas",
+        "website": "https://github.com/leaenojqdo/obs-vertical-canvas",
+        "support": "https://github.com/leaenojqdo/obs-vertical-canvas/issues"
     },
     "has_banner": false,
     "has_icon": false

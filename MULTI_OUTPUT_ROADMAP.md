@@ -1,7 +1,7 @@
 # Multi-Output Canvas: engineering roadmap
 
-> Working design document for the experimental fork. The product name is provisional.
-> This document does not claim that multi-session behavior is implemented.
+> Engineering status and acceptance criteria for the experimental fork. The product name is provisional.
+> Some phases now have code-level implementations and CI packages; none are considered runtime-validated until the OBS test matrix passes.
 
 ## Product goal
 
@@ -17,7 +17,7 @@ The first supported host is OBS Studio on Linux. Keep the code portable to Windo
 - Do not release output/encoder/service/canvas/source references until OBS has confirmed the corresponding output has stopped and callbacks can no longer access the session.
 - A failed or timed-out stop must leave the session in a visible error/closing state; it must not pretend that resources were released.
 - Session identity must be a stable UUID. Resolution, display name, and tab index are not identities.
-- Shared OBS sources must be explicitly treated as shared objects. Session-owned scene composition and output configuration must not accidentally mutate shared source settings.
+- Session-created inputs must remain private. Existing OBS sources must be duplicated before being added; if OBS marks a source as non-duplicable, refuse the addition rather than silently sharing mutable state.
 - No output encoder should start merely because a tab/session was created or selected.
 - Preserve upstream attribution and GPL-2.0 licensing. Do not publish a distributable build until the fork has its own plugin identity and package metadata.
 
@@ -112,5 +112,12 @@ Persist only reusable session presets and the dock's lightweight UI state. A new
 
 ## Current implementation status
 
-- Phase 0: branch created; source/build audit in progress.
-- Phases 1–5: not implemented.
+- Phase 0: fork-specific packaging identity, manifest identity, locale branding, and a Linux feature-build workflow are present on `feature/session-identity`. The architecture roadmap is committed to the fork's `main`.
+- Phase 1: UUID groundwork is implemented in the branch: session IDs/names are persisted; legacy entries receive IDs/names; duplicate IDs are regenerated; primary/composite canvas names, hotkey IDs, and private source type IDs are namespaced. New `aitum_multi_output_*` procedures route by UUID. Legacy `aitum_vertical_*` aliases are registered only when the upstream `vertical-canvas` module is absent. See `docs/SESSION_API.md`. Canvas ownership, downstream-keyer behavior, pointer lifetimes, and duplicate-resolution behavior still need runtime validation.
+- Phase 2: the single-dock tab manager is implemented with add, close, rename, reorder, and contextual inspectors. Restored tabs no longer activate every preview in sequence. CI has compiled this code against OBS 32.2.0 on Ubuntu 24.04, but tab behavior still needs runtime validation.
+- Phase 3: the close path requests output stops asynchronously and retains the tab until outputs report inactive. It logs a 30-second timeout and continues retaining the session rather than force-destroying it. During module unload, the destructor waits for a bounded period; if an output remains active, it disconnects callbacks and deliberately retains media resources to avoid freeing objects still used by OBS. Stress testing is still required.
+- Phase 4: session-created input sources are private. Existing sources are duplicated where OBS supports duplication; non-duplicable sources are refused to avoid silently sharing mutable state. Audio encoders are session-owned, but their input still uses OBS's global program audio mix, so independent per-session buses/routing are not implemented. Virtual-camera output is deliberately disabled because the available OBS frontend output is global.
+- Phase 5: fork-specific package identity and Linux packaging are present. The latest code head `e8ee5b5426cd2f79d31a7ab94ef8206a9da05597` built and packaged successfully in [workflow run 48508690582](https://github.com/leaenojqdo/obs-vertical-canvas/actions/runs/48508690582). The PR matrix also passed Ubuntu 24.04, Ubuntu 26.04, and Windows; macOS was still queued at this snapshot. The Ubuntu 24.04 build log confirms OBS Studio `32.2.0-0obsproject1~noble`, matching the target OBS version. This proves compilation/package compatibility, not runtime stability.
+- Additional safety audit: there are no remaining calls in the session implementation to OBS frontend recording/replay/virtual-camera start/stop APIs. `TryRemux()` reads the session encoder, and replay setup no longer toggles the global replay buffer. Borrowed encoder pointers returned by OBS output getters are no longer released as if they were owned; newly created/retained encoder references are balanced after assigning them to outputs. Stream output recreation refuses active outputs, and removing an active stream from settings requests a stop and defers release until a later apply after it has stopped. The remaining audio limitation is use of OBS's global program mix.
+
+Do not treat this experimental branch as production-ready until it has been exercised inside OBS 32.2.0 on the target machine, including recording/stream stop, close, restart, and source-isolation tests.
