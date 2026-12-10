@@ -6904,7 +6904,9 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 			auto venc = obs_video_encoder_create(venc_name, video_encoder_name.c_str(), s, nullptr);
 			obs_data_release(s);
 			if (venc) {
-				obs_encoder_set_video(venc, obs_canvas_get_video(canvas));
+				if (venc) {
+					obs_encoder_set_video(venc, obs_canvas_get_video(canvas));
+				}
 			}
 			auto divisor = obs_data_get_int(it->settings, "frame_rate_divisor");
 			bool scale = obs_data_get_bool(it->settings, "scale");
@@ -6943,7 +6945,9 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 			}
 			auto old_enc = obs_output_get_video_encoder(it->output);
 			if (venc && old_enc != venc) {
-				obs_output_set_video_encoder(it->output, venc);
+				if (venc) {
+					obs_output_set_video_encoder(it->output, venc);
+				}
 			}
 			if (venc) {
 				obs_encoder_release(venc);
@@ -6974,9 +6978,15 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 							     obs_data_get_int(it->settings, "audio_track"), nullptr);
 			obs_data_release(s);
 			if (aenc) {
-				obs_encoder_set_audio(aenc, obs_get_audio());
+				if (aenc) {
+					obs_encoder_set_audio(aenc, obs_get_audio());
+				}
 			}
-			obs_output_set_audio_encoder(it->output, aenc, 0);
+			if (aenc) {
+				if (aenc) {
+					obs_output_set_audio_encoder(it->output, aenc, 0);
+				}
+			}
 		}
 	} else {
 		multi_output_log(LOG_INFO, "[Multi-Output Canvas] Start output '%s'", it->name.c_str());
