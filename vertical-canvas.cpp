@@ -34,6 +34,7 @@
 #include <QWidgetAction>
 
 static QTabWidget *sessionTabs = nullptr;
+static bool frontendLoaded = false;
 
 #include "audio-wrapper-source.h"
 #include "config-dialog.hpp"
@@ -71,6 +72,7 @@ inline std::list<CanvasDock *> canvas_docks;
 
 void clear_canvas_docks()
 {
+	frontendLoaded = false;
 	if (sessionTabs) {
 		obs_frontend_remove_dock("MultiOutputCanvasDock");
 		sessionTabs = nullptr;
@@ -176,6 +178,12 @@ void frontend_event(obs_frontend_event event, void *private_data)
 			it->LoadScenes();
 			it->LogScenes();
 		}
+		if (frontendLoaded) {
+			auto activeDock = sessionTabs ? qobject_cast<CanvasDock *>(sessionTabs->currentWidget()) : nullptr;
+			for (const auto &it : canvas_docks) {
+				it->SetSessionVisible(it == activeDock);
+			}
+		}
 	} else if (event == OBS_FRONTEND_EVENT_FINISHED_LOADING) {
 		struct obs_frontend_source_list transitions = {};
 		obs_frontend_get_transitions(&transitions);
@@ -188,9 +196,9 @@ void frontend_event(obs_frontend_event event, void *private_data)
 			it->LoadScenes();
 			it->LogScenes();
 		}
-		// OBS loads the selected scene collection after module post-load. Start
-		// the active session only now, so its canvas is not created before OBS
-		// clears and restores the collection's canvases.
+		// The scene collection is now loaded and its canvases are available.
+		// Ignore tab changes during module post-load until this point.
+		frontendLoaded = true;
 		auto activeDock = sessionTabs ? qobject_cast<CanvasDock *>(sessionTabs->currentWidget()) : nullptr;
 		for (const auto &it : canvas_docks) {
 			it->SetSessionVisible(it == activeDock);
@@ -976,6 +984,9 @@ void obs_module_post_load(void)
 		save_canvas();
 	});
 	QObject::connect(sessionTabs, &QTabWidget::currentChanged, sessionTabs, [](int index) {
+		if (!frontendLoaded) {
+			return;
+		}
 		auto activeDock = index >= 0 ? qobject_cast<CanvasDock *>(sessionTabs->widget(index)) : nullptr;
 		for (const auto &dock : canvas_docks) {
 			dock->SetSessionVisible(dock == activeDock);
