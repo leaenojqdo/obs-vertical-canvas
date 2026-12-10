@@ -203,8 +203,8 @@ void frontend_event(obs_frontend_event event, void *private_data)
 		for (const auto &it : canvas_docks) {
 			it->SetSessionVisible(it == activeDock);
 		}
-		for (const auto &it : canvas_docks) {
-			it->FinishLoading();
+		if (!canvas_docks.empty()) {
+			canvas_docks.front()->FinishLoading();
 		}
 		if (!canvas_docks.empty()) {
 			auto cd = canvas_docks.front();
@@ -8330,10 +8330,6 @@ void CanvasDock::source_save(void *data, calldata_t *calldata)
 
 void CanvasDock::FinishLoading()
 {
-	if (!first_time) {
-		return;
-	}
-
 	// CanvasDock is now a page inside the session QTabWidget. OBS wraps that
 	// tab widget in the single MultiOutputCanvasDock QDockWidget; the page
 	// itself is no longer a QDockWidget, and its inspectors are embedded tabs.
