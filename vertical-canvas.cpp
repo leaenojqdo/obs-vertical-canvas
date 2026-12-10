@@ -1995,7 +1995,7 @@ CanvasDock::~CanvasDock()
 		if (!output) {
 			return;
 		}
-		if (obs_output_active(output)) {
+		if (output && obs_output_active(output)) {
 			obs_output_stop(output);
 			outputsToStop.push_back(output);
 		} else {
@@ -6815,7 +6815,7 @@ void CanvasDock::StreamButtonClicked()
 {
 	int active_count = 0;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			active_count++;
 		}
 	}
@@ -6831,7 +6831,7 @@ void CanvasDock::StreamButtonMultiMenu(QMenu *menu)
 	int active_count = 0;
 	menu->clear();
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		bool active = obs_output_active(it->output);
+		bool active = it->output && obs_output_active(it->output);
 		if (active) {
 			active_count++;
 		}
@@ -6998,6 +6998,14 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 			}
 	}
 	it->stopping = false;
+	if (!obs_output_get_video_encoder(it->output)) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s without a video encoder",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		if (started_video) {
+			DestroyVideo();
+		}
+		return;
+	}
 	if (!obs_output_start(it->output)) {
 		if (started_video) {
 			DestroyVideo();
@@ -7250,6 +7258,11 @@ void CanvasDock::StartStream()
 		if (!it->enabled) {
 			continue;
 		}
+		if (!it->service) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Skipping stream '%s' in session %s: service is unavailable",
+					 it->name.c_str(), sessionId.toUtf8().constData());
+			continue;
+		}
 		auto s = obs_data_create();
 		obs_data_set_string(s, "server", it->stream_server.c_str());
 		obs_data_set_string(s, "key", it->stream_key.c_str());
@@ -7261,6 +7274,11 @@ void CanvasDock::StartStream()
 		obs_data_release(s);
 
 		CreateStreamOutput(it);
+		if (!it->output) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Skipping stream '%s' in session %s: output creation failed",
+					 it->name.c_str(), sessionId.toUtf8().constData());
+			continue;
+		}
 		if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
 			multi_output_log(LOG_INFO, "[Multi-Output Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
 			auto venc_name = obs_data_get_string(it->settings, "video_encoder");
@@ -7399,7 +7417,12 @@ void CanvasDock::StartStream()
 	config_t *config = obs_frontend_get_profile_config();
 	bool success = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (!it->enabled) {
+		if (!it->enabled || !it->output) {
+			continue;
+		}
+		if (!obs_output_get_video_encoder(it->output)) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s without a video encoder",
+					 it->name.c_str(), sessionId.toUtf8().constData());
 			continue;
 		}
 		if (config) {
