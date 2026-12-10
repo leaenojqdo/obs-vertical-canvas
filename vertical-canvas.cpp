@@ -1,6 +1,5 @@
 #include "vertical-canvas.hpp"
 
-static QTabWidget *sessionTabs = nullptr;
 
 #include <algorithm>
 #include <list>
@@ -31,6 +30,8 @@ static QTabWidget *sessionTabs = nullptr;
 #include <QTabBar>
 #include <QUuid>
 #include <QWidgetAction>
+
+static QTabWidget *sessionTabs = nullptr;
 
 #include "audio-wrapper-source.h"
 #include "config-dialog.hpp"
