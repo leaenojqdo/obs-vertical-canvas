@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <list>
+#include <mutex>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "version.h"
@@ -71,14 +73,225 @@ OBS_MODULE_USE_DEFAULT_LOCALE("multi-output-canvas", "en-US")
 
 inline std::list<CanvasDock *> canvas_docks;
 
+// OBS initializes audio-capable sources with all mixer bits enabled (0xFF).
+// Every PROGRAM canvas contributes to the shared libobs audio engine, including
+// the main OBS canvas. Reserve the mixer bits used by production sessions from
+// public/global sources while preserving their other track assignments. User
+// changes made while a reservation is active are remembered and restored when
+// the corresponding session mixer is released.
+struct GlobalAudioMixerReservation {
+	obs_weak_source_t *weak = nullptr;
+	uint32_t desiredMask = 0;
+};
+
+static std::mutex globalAudioMixerMutex;
+static std::unordered_map<obs_source_t *, GlobalAudioMixerReservation> globalAudioMixerSources;
+static uint32_t reservedGlobalAudioMixers = 0;
+static bool globalAudioMixerHooksInitialized = false;
+static thread_local bool applyingGlobalAudioMixerMask = false;
+
+static void apply_global_audio_mixer_mask(obs_source_t *source, GlobalAudioMixerReservation &entry)
+{
+	const uint32_t effectiveMask = entry.desiredMask & ~reservedGlobalAudioMixers;
+	if (obs_source_get_audio_mixers(source) == effectiveMask) {
+		return;
+	}
+	applyingGlobalAudioMixerMask = true;
+	obs_source_set_audio_mixers(source, effectiveMask);
+	applyingGlobalAudioMixerMask = false;
+}
+
+static void global_source_audio_mixers_changed(void *data, calldata_t *calldata)
+{
+	if (applyingGlobalAudioMixerMask) {
+		return;
+	}
+
+	auto *source = static_cast<obs_source_t *>(data);
+	const uint32_t requestedMask = (uint32_t)calldata_int(calldata, "mixers");
+	std::lock_guard<std::mutex> lock(globalAudioMixerMutex);
+	auto it = globalAudioMixerSources.find(source);
+	if (it == globalAudioMixerSources.end()) {
+		return;
+	}
+
+	it->second.desiredMask = requestedMask;
+	calldata_set_int(calldata, "mixers", requestedMask & ~reservedGlobalAudioMixers);
+}
+
+static void register_global_audio_source(obs_source_t *source)
+{
+	if (!source || !(obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO)) {
+		return;
+	}
+
+	std::lock_guard<std::mutex> lock(globalAudioMixerMutex);
+	if (!reservedGlobalAudioMixers) {
+		return;
+	}
+
+	auto existing = globalAudioMixerSources.find(source);
+	if (existing != globalAudioMixerSources.end()) {
+		obs_source_t *liveSource = obs_weak_source_get_source(existing->second.weak);
+		if (liveSource) {
+			obs_source_release(liveSource);
+			return;
+		}
+		obs_weak_source_release(existing->second.weak);
+		globalAudioMixerSources.erase(existing);
+	}
+
+	GlobalAudioMixerReservation entry;
+	entry.weak = obs_source_get_weak_source(source);
+	entry.desiredMask = obs_source_get_audio_mixers(source);
+	if (!entry.weak) {
+		return;
+	}
+
+	globalAudioMixerSources.emplace(source, entry);
+	signal_handler_connect(obs_source_get_signal_handler(source), "audio_mixers",
+			       global_source_audio_mixers_changed, source);
+	auto inserted = globalAudioMixerSources.find(source);
+	if (inserted != globalAudioMixerSources.end()) {
+		apply_global_audio_mixer_mask(source, inserted->second);
+	}
+}
+
+static bool enumerate_global_audio_sources(void *param, obs_source_t *source)
+{
+	UNUSED_PARAMETER(param);
+	register_global_audio_source(source);
+	return true;
+}
+
+static void global_audio_source_created(void *param, calldata_t *calldata)
+{
+	UNUSED_PARAMETER(param);
+	register_global_audio_source((obs_source_t *)calldata_ptr(calldata, "source"));
+}
+
+static void initialize_global_audio_mixer_reservations()
+{
+	if (globalAudioMixerHooksInitialized) {
+		return;
+	}
+	signal_handler_connect(obs_get_signal_handler(), "source_create", global_audio_source_created, nullptr);
+	globalAudioMixerHooksInitialized = true;
+}
+
+static void set_global_audio_mixer_reservations(uint32_t reservedMask)
+{
+	{
+		std::lock_guard<std::mutex> lock(globalAudioMixerMutex);
+		reservedGlobalAudioMixers = reservedMask;
+	}
+
+	if (reservedMask) {
+		// Existing public sources and sources created after this point are both
+		// covered. Private/session-canvas sources are deliberately not enumerated.
+		obs_enum_sources(enumerate_global_audio_sources, nullptr);
+	}
+
+	std::lock_guard<std::mutex> lock(globalAudioMixerMutex);
+	for (auto it = globalAudioMixerSources.begin(); it != globalAudioMixerSources.end();) {
+		obs_source_t *source = obs_weak_source_get_source(it->second.weak);
+		if (!source) {
+			obs_weak_source_release(it->second.weak);
+			it = globalAudioMixerSources.erase(it);
+			continue;
+		}
+
+		if (reservedMask) {
+			apply_global_audio_mixer_mask(source, it->second);
+		} else {
+			apply_global_audio_mixer_mask(source, it->second);
+			signal_handler_disconnect(obs_source_get_signal_handler(source), "audio_mixers",
+						  global_source_audio_mixers_changed, source);
+			obs_weak_source_release(it->second.weak);
+			it = globalAudioMixerSources.erase(it);
+			obs_source_release(source);
+			continue;
+		}
+		obs_source_release(source);
+		++it;
+	}
+
+	multi_output_log(LOG_INFO,
+			 "[Multi-Output Canvas] Global OBS audio reservation updated: reserved mask=0x%02x",
+			 reservedMask);
+}
+
+static void update_global_audio_mixer_reservations()
+{
+	uint32_t reservedMask = 0;
+	for (const auto *dock : canvas_docks) {
+		if (dock) {
+			const int mixerIndex = dock->GetAudioMixerIndex();
+			if (mixerIndex > 0 && mixerIndex < MAX_AUDIO_MIXES) {
+				reservedMask |= (1u << mixerIndex);
+			}
+		}
+	}
+	set_global_audio_mixer_reservations(reservedMask);
+}
+
+static bool is_reserved_global_audio_source(obs_source_t *source)
+{
+	std::lock_guard<std::mutex> lock(globalAudioMixerMutex);
+	return globalAudioMixerSources.find(source) != globalAudioMixerSources.end();
+}
+
+static void shutdown_global_audio_mixer_reservations()
+{
+	if (globalAudioMixerHooksInitialized) {
+		signal_handler_disconnect(obs_get_signal_handler(), "source_create", global_audio_source_created, nullptr);
+		globalAudioMixerHooksInitialized = false;
+	}
+	set_global_audio_mixer_reservations(0);
+}
+
 // Route every audio-capable source owned by a production to its dedicated
 // libobs mixer. Scene/group traversal is guarded against duplicate references.
 struct SessionAudioMixerContext {
 	uint32_t mixerMask;
 	size_t routedSources = 0;
 	size_t mismatchedSources = 0;
+	size_t sharedGlobalSources = 0;
 	std::unordered_set<obs_scene_t *> visitedScenes;
 };
+
+static void route_session_audio_source(obs_source_t *source, SessionAudioMixerContext *context,
+				       const char *sourceKind)
+{
+	if (!source || !(obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO)) {
+		return;
+	}
+	if (is_reserved_global_audio_source(source)) {
+		context->sharedGlobalSources++;
+		context->mismatchedSources++;
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Session references global OBS audio source '%s' (%s @%p). Its mixer tracks are reserved by OBS; add a private source to this session instead.",
+				 obs_source_get_name(source), obs_source_get_id(source), (void *)source);
+		return;
+	}
+
+	const uint32_t previousMask = obs_source_get_audio_mixers(source);
+	obs_source_set_audio_mixers(source, context->mixerMask);
+	const uint32_t appliedMask = obs_source_get_audio_mixers(source);
+	context->routedSources++;
+	if (appliedMask != context->mixerMask) {
+		context->mismatchedSources++;
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] %s '%s' (%s @%p) mixer mask mismatch: previous=0x%02x expected=0x%02x actual=0x%02x",
+				 sourceKind, obs_source_get_name(source), obs_source_get_id(source), (void *)source,
+				 previousMask, context->mixerMask, appliedMask);
+	} else {
+		multi_output_log(LOG_DEBUG,
+				 "[Multi-Output Canvas] %s '%s' (%s @%p) routed: mask 0x%02x -> 0x%02x",
+				 sourceKind, obs_source_get_name(source), obs_source_get_id(source), (void *)source,
+				 previousMask, appliedMask);
+	}
+}
 
 static bool session_audio_encoder_matches(obs_output_t *output, int mixerIndex)
 {
@@ -97,23 +310,7 @@ static bool apply_session_audio_mixers_to_scene(obs_scene_t *scene, obs_sceneite
 		return true;
 	}
 
-	if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
-		const uint32_t previousMask = obs_source_get_audio_mixers(source);
-		obs_source_set_audio_mixers(source, context->mixerMask);
-		const uint32_t appliedMask = obs_source_get_audio_mixers(source);
-		context->routedSources++;
-		if (appliedMask != context->mixerMask) {
-			context->mismatchedSources++;
-			multi_output_log(LOG_ERROR,
-					 "[Multi-Output Canvas] Audio routing verification failed: session source '%s' (%s), previous mask=0x%02x expected=0x%02x actual=0x%02x",
-					 obs_source_get_name(source), obs_source_get_id(source), previousMask,
-					 context->mixerMask, appliedMask);
-		} else {
-			multi_output_log(LOG_DEBUG,
-					 "[Multi-Output Canvas] Audio route verified: source '%s' (%s), mask 0x%02x -> 0x%02x",
-					 obs_source_get_name(source), obs_source_get_id(source), previousMask, appliedMask);
-		}
-	}
+	route_session_audio_source(source, context, "Session source");
 
 	obs_scene_t *nestedScene = nullptr;
 	if (obs_sceneitem_is_group(item)) {
@@ -131,24 +328,7 @@ static bool apply_session_audio_mixers_to_scene(obs_scene_t *scene, obs_sceneite
 static bool apply_session_audio_mixers_to_canvas(void *param, obs_source_t *sceneSource)
 {
 	auto *context = static_cast<SessionAudioMixerContext *>(param);
-	if (obs_source_get_output_flags(sceneSource) & OBS_SOURCE_AUDIO) {
-		const uint32_t previousMask = obs_source_get_audio_mixers(sceneSource);
-		obs_source_set_audio_mixers(sceneSource, context->mixerMask);
-		const uint32_t appliedMask = obs_source_get_audio_mixers(sceneSource);
-		context->routedSources++;
-		if (appliedMask != context->mixerMask) {
-			context->mismatchedSources++;
-			multi_output_log(LOG_ERROR,
-					 "[Multi-Output Canvas] Canvas scene root '%s' (%s @%p) mixer mask mismatch: previous=0x%02x expected=0x%02x actual=0x%02x",
-					 obs_source_get_name(sceneSource), obs_source_get_id(sceneSource),
-					 (void *)sceneSource, previousMask, context->mixerMask, appliedMask);
-		} else {
-			multi_output_log(LOG_DEBUG,
-					 "[Multi-Output Canvas] Canvas scene root '%s' (%s @%p) routed to mixer mask 0x%02x",
-					 obs_source_get_name(sceneSource), obs_source_get_id(sceneSource),
-					 (void *)sceneSource, appliedMask);
-		}
-	}
+	route_session_audio_source(sceneSource, context, "Canvas scene root");
 
 	obs_scene_t *scene = obs_scene_from_source(sceneSource);
 	if (scene && context->visitedScenes.insert(scene).second) {
