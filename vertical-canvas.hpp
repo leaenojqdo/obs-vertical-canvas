@@ -99,6 +99,7 @@ private:
 	OBSQTDisplay *preview;
 	bool preview_disabled = false;
 	bool sessionVisible = false;
+	int audioMixerIndex = -1;
 	bool downstreamKeyerRegistered = false;
 	QFrame *previewDisabledWidget;
 	QPushButton *configButton;
@@ -468,6 +469,8 @@ public:
 	void StopOutputs();
 	void RequestStopForClose();
 	void SetSessionVisible(bool visible);
+	void SetAudioMixerIndex(int index);
+	void ApplySessionAudioMixers();
 	bool HasActiveOutputs() const;
 	bool IsClosingForRemoval() const { return closingForRemoval; }
 	void LoadScenes();
