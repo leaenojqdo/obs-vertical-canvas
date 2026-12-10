@@ -1719,7 +1719,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	recordDurationTimer.setInterval(1000);
 	recordDurationTimer.setSingleShot(false);
 	connect(&recordDurationTimer, &QTimer::timeout, [this] {
-		if (obs_output_active(recordOutput)) {
+		if (recordOutput && obs_output_active(recordOutput)) {
 			int totalFrames = obs_output_get_total_frames(recordOutput);
 			video_t *output_video = obs_output_video(recordOutput);
 			uint64_t frameTimeNs = video_output_get_frame_time(output_video);
@@ -1730,7 +1730,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		}
 		QString streamButtonText;
 		for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-			if (!obs_output_active(it->output)) {
+			if (!it->output || !obs_output_active(it->output)) {
 				continue;
 			}
 
@@ -2018,7 +2018,7 @@ CanvasDock::~CanvasDock()
 		if (!stream.output) {
 			continue;
 		}
-		if (obs_output_active(stream.output)) {
+		if (stream.output && obs_output_active(stream.output)) {
 			obs_output_stop(stream.output);
 			outputsToStop.push_back(stream.output);
 		} else {
@@ -5724,7 +5724,7 @@ void CanvasDock::StopVirtualCam()
 		}
 		return;
 	}
-	if (!obs_output_active(virtualCamOutput)) {
+	if (!virtualCamOutput || !obs_output_active(virtualCamOutput)) {
 		virtualCamButton->setChecked(false);
 		return;
 	}
@@ -5749,7 +5749,7 @@ void CanvasDock::ConfigButtonClicked()
 
 void CanvasDock::ReplayButtonClicked(QString filename)
 {
-	if (!obs_output_active(replayOutput)) {
+	if (!replayOutput || !obs_output_active(replayOutput)) {
 		if (replayButton->isChecked()) {
 			replayButton->setChecked(false);
 		}
@@ -5848,7 +5848,7 @@ static obs_data_t *GetDataFromJsonFile(const char *jsonFile)
 
 void CanvasDock::RecordButtonClicked()
 {
-	if (obs_output_active(recordOutput)) {
+	if (recordOutput && obs_output_active(recordOutput)) {
 		StopRecord();
 	} else {
 		StartRecord();
@@ -5860,7 +5860,7 @@ void CanvasDock::StartRecord()
 	if (closingForRemoval) {
 		return;
 	}
-	if (obs_output_active(recordOutput)) {
+	if (recordOutput && obs_output_active(recordOutput)) {
 		return;
 	}
 
@@ -6054,7 +6054,7 @@ void CanvasDock::StartRecord()
 void CanvasDock::StopRecord()
 {
 	recordButton->setChecked(false);
-	if (obs_output_active(recordOutput)) {
+	if (recordOutput && obs_output_active(recordOutput)) {
 		SendVendorEvent("recording_stopping");
 		obs_output_stop(recordOutput);
 	}
@@ -6230,7 +6230,7 @@ void CanvasDock::StartReplayBuffer()
 	if (closingForRemoval) {
 		return;
 	}
-	if (obs_output_active(replayOutput)) {
+	if (replayOutput && obs_output_active(replayOutput)) {
 		return;
 	}
 
@@ -6786,7 +6786,7 @@ void CanvasDock::StopReplayBuffer()
 {
 	QMetaObject::invokeMethod(this, "OnReplayBufferStop", Q_ARG(int, OBS_OUTPUT_SUCCESS),
 				  Q_ARG(QString, QString::fromUtf8("")));
-	if (obs_output_active(replayOutput)) {
+	if (replayOutput && obs_output_active(replayOutput)) {
 		SendVendorEvent("backtrack_stopping");
 		obs_output_stop(replayOutput);
 	}
@@ -7232,7 +7232,7 @@ void CanvasDock::StartStream()
 	}
 	bool to_start = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			return;
 		}
 		if (it->enabled) {
@@ -7454,7 +7454,7 @@ void CanvasDock::StopStream()
 	streamButton->setChecked(false);
 	bool done = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			obs_output_stop(it->output);
 			done = true;
 		}
@@ -7560,7 +7560,7 @@ std::vector<QString> CanvasDock::GetScenes()
 bool CanvasDock::StreamingActive()
 {
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			return true;
 		}
 	}
@@ -7569,17 +7569,17 @@ bool CanvasDock::StreamingActive()
 
 bool CanvasDock::RecordingActive()
 {
-	return obs_output_active(recordOutput);
+	return recordOutput && obs_output_active(recordOutput);
 }
 
 bool CanvasDock::BacktrackActive()
 {
-	return obs_output_active(replayOutput);
+	return replayOutput && obs_output_active(replayOutput);
 }
 
 bool CanvasDock::VirtualCameraActive()
 {
-	return obs_output_active(virtualCamOutput);
+	return virtualCamOutput && obs_output_active(virtualCamOutput);
 }
 
 obs_data_t *CanvasDock::SaveSettings()
@@ -8495,7 +8495,7 @@ void CanvasDock::OnStreamStop(int code, QString last_error, QString stream_serve
 	bool active = false;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
 		if (stream_server == QString::fromUtf8(it->stream_server) && stream_key == QString::fromUtf8(it->stream_key)) {
-		} else if (obs_output_active(it->output)) {
+		} else if (it->output && obs_output_active(it->output)) {
 			active = true;
 		}
 	}
@@ -8653,7 +8653,7 @@ bool CanvasDock::start_virtual_cam_hotkey(void *data, obs_hotkey_pair_id id, obs
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (obs_output_active(d->virtualCamOutput)) {
+	if (d->virtualCamOutput && obs_output_active(d->virtualCamOutput)) {
 		return false;
 	}
 	QMetaObject::invokeMethod(d, "VirtualCamButtonClicked");
@@ -8668,7 +8668,7 @@ bool CanvasDock::stop_virtual_cam_hotkey(void *data, obs_hotkey_pair_id id, obs_
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->virtualCamOutput)) {
+	if (!d->virtualCamOutput || !obs_output_active(d->virtualCamOutput)) {
 		return false;
 	}
 	QMetaObject::invokeMethod(d, "VirtualCamButtonClicked");
@@ -8683,7 +8683,7 @@ bool CanvasDock::start_recording_hotkey(void *data, obs_hotkey_pair_id id, obs_h
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (obs_output_active(d->recordOutput)) {
+	if (d->recordOutput && obs_output_active(d->recordOutput)) {
 		return false;
 	}
 	QMetaObject::invokeMethod(d, "RecordButtonClicked");
@@ -8698,7 +8698,7 @@ bool CanvasDock::stop_recording_hotkey(void *data, obs_hotkey_pair_id id, obs_ho
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->recordOutput)) {
+	if (!d->recordOutput || !obs_output_active(d->recordOutput)) {
 		return false;
 	}
 	QMetaObject::invokeMethod(d, "RecordButtonClicked");
@@ -8714,7 +8714,7 @@ bool CanvasDock::start_streaming_hotkey(void *data, obs_hotkey_pair_id id, obs_h
 	}
 	const auto d = static_cast<CanvasDock *>(data);
 	for (auto it = d->streamOutputs.begin(); it != d->streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			return false;
 		}
 	}
@@ -8732,7 +8732,7 @@ bool CanvasDock::stop_streaming_hotkey(void *data, obs_hotkey_pair_id id, obs_ho
 	const auto d = static_cast<CanvasDock *>(data);
 	bool found = false;
 	for (auto it = d->streamOutputs.begin(); it != d->streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			found = true;
 		}
 	}
@@ -8751,7 +8751,7 @@ bool CanvasDock::pause_recording_hotkey(void *data, obs_hotkey_pair_id id, obs_h
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->recordOutput) || obs_output_paused(d->recordOutput)) {
+	if (!d->recordOutput || !obs_output_active(d->recordOutput) || obs_output_paused(d->recordOutput)) {
 		return false;
 	}
 	obs_output_pause(d->recordOutput, true);
@@ -8766,7 +8766,7 @@ bool CanvasDock::unpause_recording_hotkey(void *data, obs_hotkey_pair_id id, obs
 		return false;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->recordOutput) || !obs_output_paused(d->recordOutput)) {
+	if (!d->recordOutput || !obs_output_active(d->recordOutput) || !obs_output_paused(d->recordOutput)) {
 		return false;
 	}
 	obs_output_pause(d->recordOutput, false);
@@ -8823,7 +8823,7 @@ void CanvasDock::recording_chapter_hotkey(void *data, obs_hotkey_id id, obs_hotk
 		return;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->recordOutput)) {
+	if (!d->recordOutput || !obs_output_active(d->recordOutput)) {
 		return;
 	}
 	proc_handler_t *ph = obs_output_get_proc_handler(d->recordOutput);
@@ -8841,7 +8841,7 @@ void CanvasDock::recording_split_hotkey(void *data, obs_hotkey_id id, obs_hotkey
 		return;
 	}
 	const auto d = static_cast<CanvasDock *>(data);
-	if (!obs_output_active(d->recordOutput)) {
+	if (!d->recordOutput || !obs_output_active(d->recordOutput)) {
 		return;
 	}
 	proc_handler_t *ph = obs_output_get_proc_handler(d->recordOutput);
@@ -9202,16 +9202,16 @@ void CanvasDock::ApiInfo(QString info)
 void CanvasDock::ProfileChanged()
 {
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			return;
 		}
 	}
 
-	if (obs_output_active(recordOutput)) {
+	if (recordOutput && obs_output_active(recordOutput)) {
 		return;
 	}
 
-	if (obs_output_active(replayOutput)) {
+	if (replayOutput && obs_output_active(replayOutput)) {
 		obs_output_stop(replayOutput);
 		restart_video = true;
 		return;
@@ -9470,7 +9470,7 @@ bool CanvasDock::LoadStreamOutputs(obs_data_array_t *outputs)
 			obs_data_release(item);
 		}
 		if (!found) {
-			if (obs_output_active(it->output)) {
+			if (it->output && obs_output_active(it->output)) {
 				obs_output_stop(it->output);
 			}
 			obs_output_release(it->output);
@@ -9575,7 +9575,7 @@ void CanvasDock::UpdateMulti()
 	int enabled_count = 0;
 	int active_count = 0;
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); it++) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			active_count++;
 		}
 		if (it->enabled) {
