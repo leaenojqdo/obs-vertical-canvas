@@ -1,5 +1,7 @@
 #include "vertical-canvas.hpp"
 
+static QTabWidget *sessionTabs = nullptr;
+
 #include <algorithm>
 #include <list>
 
@@ -63,7 +65,6 @@ OBS_MODULE_USE_DEFAULT_LOCALE("multi-output-canvas", "en-US")
 #define SPACER_LABEL_MARGIN 6.0f
 
 inline std::list<CanvasDock *> canvas_docks;
-static QTabWidget *sessionTabs = nullptr;
 
 void clear_canvas_docks()
 {
@@ -110,10 +111,23 @@ static void save_canvas()
 		blog(LOG_INFO, "[Vertical Canvas] New configuration file");
 	}
 	const auto canvas = obs_data_array_create();
-	for (const auto &it : canvas_docks) {
-		obs_data_t *s = it->SaveSettings();
-		obs_data_array_push_back(canvas, s);
-		obs_data_release(s);
+	if (sessionTabs) {
+		// Persist the visual tab order, not the order in which sessions were created.
+		for (int i = 0; i < sessionTabs->count(); i++) {
+			auto dock = qobject_cast<CanvasDock *>(sessionTabs->widget(i));
+			if (!dock) {
+				continue;
+			}
+			obs_data_t *s = dock->SaveSettings();
+			obs_data_array_push_back(canvas, s);
+			obs_data_release(s);
+		}
+	} else {
+		for (const auto &it : canvas_docks) {
+			obs_data_t *s = it->SaveSettings();
+			obs_data_array_push_back(canvas, s);
+			obs_data_release(s);
+		}
 	}
 	obs_data_set_array(config, "canvas", canvas);
 	obs_data_array_release(canvas);
