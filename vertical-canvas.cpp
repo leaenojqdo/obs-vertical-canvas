@@ -5907,11 +5907,22 @@ void CanvasDock::StartRecord()
 		}
 
 		obs_data_t *settings = obs_output_get_settings(output);
-		obs_output_update(recordOutput, settings);
-		obs_data_release(settings);
+		if (settings) {
+			obs_output_update(recordOutput, settings);
+			obs_data_release(settings);
+		} else {
+			multi_output_log(LOG_WARNING,
+					 "[Multi-Output Canvas] Could not read profile recording settings for session %s",
+					 sessionId.toUtf8().constData());
+		}
 		obs_output_release(output);
 	}
 
+	if (!recordOutput) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to create recording output for session %s",
+				 sessionId.toUtf8().constData());
+		return;
+	}
 	SetRecordAudioEncoders(recordOutput);
 
 	if (recordPath.empty() && (!dir || !strlen(dir))) {
