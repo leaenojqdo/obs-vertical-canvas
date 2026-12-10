@@ -373,7 +373,6 @@ CanvasScenesDock::CanvasScenesDock(CanvasDock *canvas_dock, QWidget *parent) : Q
 	setContentsMargins(0, 0, 0, 0);
 	mainLayout->setSpacing(0);
 	mainLayout->setContentsMargins(0, 0, 0, 0);
-	setLayout(mainLayout);
 }
 
 void CanvasScenesDock::ChangeSceneIndex(bool relative, int offset, int invalidIdx)
