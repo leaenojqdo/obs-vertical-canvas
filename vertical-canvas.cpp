@@ -1988,75 +1988,41 @@ CanvasDock::~CanvasDock()
 	signal_handler_disconnect(sh, "source_save", source_save, this);
 
 	std::list<obs_output_t *> outputsToStop;
-
-	if (obs_output_active(recordOutput)) {
-		obs_output_stop(recordOutput);
-		outputsToStop.push_back(recordOutput);
-	} else {
-		auto old_enc = obs_output_get_video_encoder(recordOutput);
-		for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-			auto old_audio_enc = obs_output_get_audio_encoder(recordOutput, i);
-			if (old_audio_enc) {
-
-			}
+	auto stopOrReleaseOutput = [&outputsToStop](obs_output_t *&output) {
+		if (!output) {
+			return;
 		}
-		obs_output_release(recordOutput);
+		if (obs_output_active(output)) {
+			obs_output_stop(output);
+			outputsToStop.push_back(output);
+		} else {
+			obs_output_release(output);
+		}
+		output = nullptr;
+	};
 
-	}
-	recordOutput = nullptr;
+	stopOrReleaseOutput(recordOutput);
 
 	if (replayOutput) {
-		auto rpsh = obs_output_get_signal_handler(replayOutput);
-		signal_handler_disconnect(rpsh, "saved", replay_saved, this);
+		auto replaySignals = obs_output_get_signal_handler(replayOutput);
+		signal_handler_disconnect(replaySignals, "saved", replay_saved, this);
 	}
+	stopOrReleaseOutput(replayOutput);
+	stopOrReleaseOutput(virtualCamOutput);
 
-	if (obs_output_active(replayOutput)) {
-		obs_output_stop(replayOutput);
-		outputsToStop.push_back(replayOutput);
-	} else {
-		auto old_enc = obs_output_get_video_encoder(replayOutput);
-
-		for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-			auto old_audio_enc = obs_output_get_audio_encoder(replayOutput, i);
-			if (old_audio_enc) {
-
-			}
+	// Keep stream services alive until their outputs have actually stopped.
+	for (auto &stream : streamOutputs) {
+		if (!stream.output) {
+			continue;
 		}
-		obs_output_release(replayOutput);
-	}
-	replayOutput = nullptr;
-
-	if (obs_output_active(virtualCamOutput)) {
-		obs_output_stop(virtualCamOutput);
-		outputsToStop.push_back(virtualCamOutput);
-	} else {
-		auto old_enc = obs_output_get_video_encoder(virtualCamOutput);
-		obs_output_release(virtualCamOutput);
-
-	}
-	virtualCamOutput = nullptr;
-
-	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
-			obs_output_stop(it->output);
-			obs_service_release(it->service);
-			it->service = nullptr;
-			outputsToStop.push_back(it->output);
+		if (obs_output_active(stream.output)) {
+			obs_output_stop(stream.output);
+			outputsToStop.push_back(stream.output);
 		} else {
-			auto old_enc = obs_output_get_video_encoder(it->output);
-			obs_service_release(it->service);
-			for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-				auto old_audio_enc = obs_output_get_audio_encoder(it->output, i);
-				if (old_audio_enc) {
-
-				}
-			}
-			obs_output_release(it->output);
-
+			obs_output_release(stream.output);
+			stream.output = nullptr;
 		}
-		obs_data_release(it->settings);
 	}
-	streamOutputs.clear();
 
 	obs_data_release(stream_encoder_settings);
 	obs_data_release(record_encoder_settings);
@@ -2084,38 +2050,76 @@ CanvasDock::~CanvasDock()
 	calldata_free(&cd);
 
 	int wait = 100;
-	while (!outputsToStop.empty()) {
-		for (auto output : outputsToStop) {
+	while (!outputsToStop.empty() && wait > 0) {
+		for (auto it = outputsToStop.begin(); it != outputsToStop.end();) {
+			obs_output_t *output = *it;
 			if (obs_output_active(output)) {
+				++it;
 				continue;
 			}
-			auto old_enc = obs_output_get_video_encoder(output);
-
-			for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-				auto old_audio_enc = obs_output_get_audio_encoder(output, i);
-				if (old_audio_enc) {
-
+			obs_output_release(output);
+			for (auto &stream : streamOutputs) {
+				if (stream.output == output) {
+					stream.output = nullptr;
 				}
 			}
-			obs_output_release(output);
-			outputsToStop.remove(output);
-			break;
+			it = outputsToStop.erase(it);
 		}
-		os_sleep_ms(100);
-		wait--;
-		if (wait <= 0) {
-			break;
+		if (!outputsToStop.empty()) {
+			os_sleep_ms(100);
+			wait--;
 		}
 	}
 
-	DestroyVideo();
+	const bool outputsStillActive = !outputsToStop.empty();
+	if (outputsStillActive) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Session %s is unloading with outputs still active after the shutdown wait; disconnecting callbacks and retaining their media resources until OBS exits",
+				 sessionId.toUtf8().constData());
+		for (auto output : outputsToStop) {
+			auto signals = obs_output_get_signal_handler(output);
+			signal_handler_disconnect(signals, "start", record_output_start, this);
+			signal_handler_disconnect(signals, "stop", record_output_stop, this);
+			signal_handler_disconnect(signals, "stopping", record_output_stopping, this);
+			signal_handler_disconnect(signals, "saved", replay_saved, this);
+			signal_handler_disconnect(signals, "start", replay_output_start, this);
+			signal_handler_disconnect(signals, "stop", replay_output_stop, this);
+			signal_handler_disconnect(signals, "start", stream_output_start, this);
+			signal_handler_disconnect(signals, "stop", stream_output_stop, this);
+			signal_handler_disconnect(signals, "start", virtual_cam_output_start, this);
+			signal_handler_disconnect(signals, "stop", virtual_cam_output_stop, this);
+		}
+	}
 
-	if (canvas) {
-		obs_canvas_remove(canvas);
-		obs_canvas_release(canvas);
+	for (auto &stream : streamOutputs) {
+		const bool outputStillActive = stream.output &&
+			std::find(outputsToStop.begin(), outputsToStop.end(), stream.output) != outputsToStop.end();
+		if (stream.service && !outputStillActive) {
+			obs_service_release(stream.service);
+		} else if (outputStillActive) {
+			// Intentional safety leak: the active output still references this
+			// service. Releasing it would leave a dangling pointer during shutdown.
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] Retaining a stream service because its output did not stop before unload");
+		}
+		stream.service = nullptr;
+		obs_data_release(stream.settings);
+		stream.settings = nullptr;
+	}
+	streamOutputs.clear();
+
+	if (!outputsStillActive) {
+		DestroyVideo();
+		if (canvas) {
+			obs_canvas_remove(canvas);
+			obs_canvas_release(canvas);
+			canvas = nullptr;
+		}
+	} else {
+		// Do not detach encoders from a still-running output's video or release
+		// its canvas while OBS is shutting down.
 		canvas = nullptr;
 	}
-
 	obs_enter_graphics();
 
 	if (overflow) {
