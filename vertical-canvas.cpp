@@ -6772,6 +6772,15 @@ void CanvasDock::StartReplayBuffer()
 		}
 		return;
 	}
+	if (!session_audio_encoder_matches(replayOutput, audioMixerIndex)) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Refusing to start replay buffer for session %s: attached audio encoder does not use its assigned mixer",
+				 sessionId.toUtf8().constData());
+		if (started_video) {
+			DestroyVideo();
+		}
+		return;
+	}
 
 	bool enc_set = false;
 	if (recordOutput) {
