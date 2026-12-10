@@ -8397,6 +8397,9 @@ bool CanvasDock::SwapTransition(obs_source_t *newTransition)
 		if (canvas) {
 			obs_canvas_set_channel(canvas, 0, newTransition);
 		}
+		if (audioMixerIndex >= 0) {
+			ApplySessionAudioMixers();
+		}
 		obs_source_inc_showing(newTransition);
 		obs_source_inc_active(newTransition);
 		return true;
@@ -8410,6 +8413,9 @@ bool CanvasDock::SwapTransition(obs_source_t *newTransition)
 	source = obs_source_get_weak_source(newTransition);
 	if (canvas) {
 		obs_canvas_set_channel(canvas, 0, newTransition);
+	}
+	if (audioMixerIndex >= 0) {
+		ApplySessionAudioMixers();
 	}
 	obs_transition_swap_end(newTransition, oldTransition);
 	obs_source_dec_showing(oldTransition);
