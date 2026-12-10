@@ -1,4 +1,4 @@
-name: Feature Linux Build
+name: Feature Linux Build # Includes packaged OBS startup smoke test
 run-name: Linux build for ${{ github.ref_name }} 🚧
 on:
   push:
