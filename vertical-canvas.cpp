@@ -8652,7 +8652,7 @@ bool CanvasDock::SwapTransition(obs_source_t *transitionTemplate)
 	const QByteArray privateNameUtf8 = privateName.toUtf8();
 	obs_source_t *newTransition =
 		obs_source_duplicate(transitionTemplate, privateNameUtf8.constData(), true);
-	if (!newTransition || is_reserved_global_audio_source(newTransition)) {
+	if (!newTransition || newTransition == transitionTemplate || is_reserved_global_audio_source(newTransition)) {
 		if (newTransition) {
 			obs_source_release(newTransition);
 		}
