@@ -6121,6 +6121,15 @@ void CanvasDock::StartRecord()
 	}
 
 	SetRecordAudioEncoders(recordOutput);
+	if (!session_audio_encoder_matches(recordOutput, audioMixerIndex)) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Refusing to start recording for session %s: attached audio encoder does not use its assigned mixer %d",
+				 sessionId.toUtf8().constData(), audioMixerIndex + 1);
+		if (started_video) {
+			DestroyVideo();
+		}
+		return;
+	}
 
 	signal_handler_t *signal = obs_output_get_signal_handler(recordOutput);
 	signal_handler_disconnect(signal, "start", record_output_start, this);
@@ -6359,6 +6368,19 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 		if (oldEncoder != encoder) {
 			// obs_output_set_audio_encoder() takes its own reference.
 			obs_output_set_audio_encoder(output, encoder, idx);
+		}
+		// Verify the encoder actually attached to this output, not merely the
+		// encoder object we intended to attach. This catches stale output state.
+		obs_encoder_t *assignedEncoder = obs_output_get_audio_encoder(output, idx);
+		if (!assignedEncoder || obs_encoder_get_mixer_index(assignedEncoder) != (size_t)audioMixerIndex) {
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] Output audio slot %zu failed mixer verification for session %s (expected mixer %d)",
+					 idx, sessionId.toUtf8().constData(), audioMixerIndex + 1);
+		} else {
+			multi_output_log(LOG_INFO,
+					 "[Multi-Output Canvas] Output audio slot %zu verified on mixer %zu for session %s",
+					 idx, obs_encoder_get_mixer_index(assignedEncoder) + 1,
+					 sessionId.toUtf8().constData());
 		}
 		if (createdEncoder) {
 			obs_encoder_release(encoder);
