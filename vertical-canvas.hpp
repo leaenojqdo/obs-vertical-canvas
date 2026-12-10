@@ -242,6 +242,7 @@ private:
 	uint32_t max_time_sec = 0;
 
 	QString currentSceneName;
+	QString currentTransitionName;
 	bool first_time = false;
 	bool multi_rtmp = false;
 	bool disable_stream_settings = false;
