@@ -1623,12 +1623,18 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	inspectorTabs->addTab(transitionsDock, QString::fromUtf8(obs_frontend_get_locale_string("Basic.SceneTransitions")));
 
 	auto workspace = new QSplitter(Qt::Horizontal, this);
+	workspace->setMinimumWidth(0);
+	previewContainer->setMinimumWidth(0);
+	inspectorTabs->setMinimumWidth(0);
+	workspace->setChildrenCollapsible(true);
 	workspace->addWidget(previewContainer);
 	workspace->addWidget(inspectorTabs);
 	workspace->setStretchFactor(0, 3);
 	workspace->setStretchFactor(1, 1);
-	workspace->setCollapsible(0, false);
-	workspace->setCollapsible(1, false);
+	// Let Qt shrink either side when the dock is narrow; fixed non-collapsible
+	// children can otherwise force the dock beyond its available dock area.
+	workspace->setCollapsible(0, true);
+	workspace->setCollapsible(1, true);
 	workspace->setSizes({800, 320});
 	mainLayout->addWidget(workspace, 1);
 
@@ -5539,6 +5545,7 @@ void CanvasDock::AddSourceToScene(obs_source_t *s)
 	}
 
 	obs_scene_add(scene, duplicate);
+	ApplySessionAudioMixers();
 	if (audioMixerIndex >= 0 && (obs_source_get_output_flags(duplicate) & OBS_SOURCE_AUDIO)) {
 		obs_source_set_audio_mixers(duplicate, 1u << audioMixerIndex);
 	}
@@ -5657,6 +5664,7 @@ void CanvasDock::AddSourceFromAction()
 			return;
 		}
 		obs_scene_add(scene, created_source);
+		ApplySessionAudioMixers();
 		if (audioMixerIndex >= 0 && (obs_source_get_output_flags(created_source) & OBS_SOURCE_AUDIO)) {
 			obs_source_set_audio_mixers(created_source, 1u << audioMixerIndex);
 		}
