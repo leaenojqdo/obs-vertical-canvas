@@ -5497,15 +5497,15 @@ void CanvasDock::AddSourceFromAction()
 	}
 }
 
-bool CanvasDock::StartVideo()
+bool CanvasDock::EnsureCanvas()
 {
-	obs_canvas_t *c = nullptr;
+	obs_canvas_t *existingCanvas = nullptr;
 	obs_frontend_canvas_list cl = {};
 	obs_frontend_get_canvases(&cl);
 	for (size_t i = 0; i < cl.canvases.num; i++) {
 		if (strcmp(obs_canvas_get_name(cl.canvases.array[i]), canvasName.toUtf8().constData()) == 0 &&
 		    !obs_canvas_removed(cl.canvases.array[i])) {
-			c = obs_canvas_get_ref(cl.canvases.array[i]);
+			existingCanvas = obs_canvas_get_ref(cl.canvases.array[i]);
 			break;
 		}
 	}
@@ -5513,12 +5513,13 @@ bool CanvasDock::StartVideo()
 	if (canvas) {
 		obs_canvas_release(canvas);
 	}
-	canvas = c ? c : obs_frontend_add_canvas(canvasName.toUtf8().constData(), nullptr, PROGRAM);
+	canvas = existingCanvas ? existingCanvas : obs_frontend_add_canvas(canvasName.toUtf8().constData(), nullptr, PROGRAM);
 	if (!canvas) {
 		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to create or recover canvas for session %s",
 		     sessionId.toUtf8().constData());
 		return false;
 	}
+
 	auto ph = obs_get_proc_handler();
 	calldata_t cd2 = {0};
 	calldata_set_ptr(&cd2, "canvas", canvas);
@@ -5527,26 +5528,28 @@ bool CanvasDock::StartVideo()
 	calldata_set_ptr(&cd2, "get_transitions_data", this);
 	proc_handler_call(ph, "downstream_keyer_add_canvas", &cd2);
 	calldata_free(&cd2);
+	return true;
+}
 
-	//auto sh = obs_canvas_get_signal_handler(canvas);
-	//signal_handler_connect(sh, "source_rename", source_rename, this);
-	//signal_handler_connect(sh, "source_remove", source_remove, this);
-
-	auto s = obs_weak_source_get_source(source);
-	obs_canvas_set_channel(canvas, 0, s);
-	obs_source_release(s);
-
-	bool started_video = false;
-	if (!obs_canvas_has_video(canvas)) {
-		obs_video_info ovi;
-		obs_get_video_info(&ovi);
-		ovi.base_width = canvas_width;
-		ovi.base_height = canvas_height;
-		ovi.output_width = canvas_width;
-		ovi.output_height = canvas_height;
-		started_video = obs_canvas_reset_video(canvas, &ovi);
+bool CanvasDock::StartVideo()
+{
+	if (!EnsureCanvas()) {
+		return false;
 	}
-	return started_video;
+	auto sceneSource = obs_weak_source_get_source(source);
+	obs_canvas_set_channel(canvas, 0, sceneSource);
+	obs_source_release(sceneSource);
+
+	if (obs_canvas_has_video(canvas)) {
+		return true;
+	}
+	obs_video_info ovi;
+	obs_get_video_info(&ovi);
+	ovi.base_width = canvas_width;
+	ovi.base_height = canvas_height;
+	ovi.output_width = canvas_width;
+	ovi.output_height = canvas_height;
+	return obs_canvas_reset_video(canvas, &ovi);
 }
 
 void CanvasDock::virtual_cam_output_start(void *data, calldata_t *calldata)
@@ -7392,6 +7395,9 @@ void CanvasDock::DestroyVideo()
 			obs_encoder_set_video(obs_output_get_video_encoder(it->output), nullptr);
 		}
 	}
+	if ((!sessionVisible || preview_disabled || closingForRemoval) && !HasActiveOutputs()) {
+		obs_canvas_set_channel(canvas, 0, nullptr);
+	}
 }
 
 obs_scene_t *CanvasDock::GetCurrentScene()
@@ -7600,7 +7606,16 @@ void CanvasDock::StopOutputs()
 void CanvasDock::SetSessionVisible(bool visible)
 {
 	sessionVisible = visible && !closingForRemoval;
-	obs_display_set_enabled(preview->GetDisplay(), sessionVisible && !preview_disabled);
+	if (sessionVisible && !preview_disabled) {
+		const bool videoReady = StartVideo();
+		obs_display_set_enabled(preview->GetDisplay(), videoReady);
+		return;
+	}
+	obs_display_set_enabled(preview->GetDisplay(), false);
+	if (!HasActiveOutputs() && canvas) {
+		DestroyVideo();
+		obs_canvas_set_channel(canvas, 0, nullptr);
+	}
 }
 
 void CanvasDock::RequestStopForClose()
@@ -7659,7 +7674,9 @@ void CanvasDock::LoadScenes()
 		scenesDock->sceneList->clear();
 	}
 
-	StartVideo();
+	if (!EnsureCanvas()) {
+		return;
+	}
 
 	obs_canvas_enum_scenes(
 		canvas,
