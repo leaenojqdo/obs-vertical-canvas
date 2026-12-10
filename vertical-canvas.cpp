@@ -47,7 +47,7 @@ extern "C" {
 
 OBS_DECLARE_MODULE()
 OBS_MODULE_AUTHOR("Aitum");
-OBS_MODULE_USE_DEFAULT_LOCALE("vertical-canvas", "en-US")
+OBS_MODULE_USE_DEFAULT_LOCALE("multi-output-canvas", "en-US")
 
 #define HANDLE_RADIUS 4.0f
 #define HANDLE_SEL_RADIUS (HANDLE_RADIUS * 1.5f)
