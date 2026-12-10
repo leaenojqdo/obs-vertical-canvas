@@ -6144,6 +6144,7 @@ void CanvasDock::replay_saved(void *data, calldata_t *calldata)
 
 void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 {
+	size_t idx = 0;
 	if (!output) {
 		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Cannot configure audio encoders for session %s: output is null",
 				 sessionId.toUtf8().constData());
