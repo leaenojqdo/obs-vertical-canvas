@@ -763,23 +763,6 @@ bool obs_module_load(void)
 	obs_register_source(&multi_canvas_source);
 
 	auto ph = obs_get_proc_handler();
-	proc_handler_add(ph, "void aitum_vertical_get_video(in int width, in int height, out ptr video)", get_video, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_get_stream_settings(in int width, in int height, out ptr outputs)",
-			 get_stream_settings, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_set_stream_settings(in int width, in int height, in ptr outputs)",
-			 set_stream_settings, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_get_stream_output(in int width, in int height, in string name, out ptr output)",
-			 get_stream_output, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_start_stream_output(in int width, in int height, in string name)",
-			 start_stream_output, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_stop_stream_output(in int width, in int height, in string name)",
-			 stop_stream_output, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_add_chapter(in int width, in int height, in string chapter_name)", add_chapter,
-			 nullptr);
-	proc_handler_add(ph, "void aitum_vertical_get_scene(in int width, in int height, out string scene)", get_scene, nullptr);
-	proc_handler_add(ph, "void aitum_vertical_switch_scene(in int width, in int height, in string scene)", switch_scene,
-			 nullptr);
-
 	// UUID-addressed API: unlike the legacy width/height API, this remains unambiguous
 	// when multiple production sessions use the same canvas dimensions.
 	proc_handler_add(ph, "void aitum_multi_output_get_video(in string session_id, out ptr video)",
@@ -885,6 +868,32 @@ void obs_module_post_load(void)
 		blog(LOG_WARNING, "[Multi-Output Canvas] No configuration file loaded");
 	} else {
 		blog(LOG_INFO, "[Multi-Output Canvas] Loaded configuration file");
+	}
+
+	// The original Aitum Vertical plugin may be installed alongside this fork.
+	// Register its legacy aliases only when it is absent, otherwise both modules
+	// would publish the same global procedure names.
+	if (!obs_get_module("vertical-canvas")) {
+		auto ph = obs_get_proc_handler();
+		proc_handler_add(ph, "void aitum_vertical_get_video(in int width, in int height, out ptr video)", get_video, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_get_stream_settings(in int width, in int height, out ptr outputs)",
+				 get_stream_settings, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_set_stream_settings(in int width, in int height, in ptr outputs)",
+				 set_stream_settings, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_get_stream_output(in int width, in int height, in string name, out ptr output)",
+				 get_stream_output, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_start_stream_output(in int width, in int height, in string name)",
+				 start_stream_output, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_stop_stream_output(in int width, in int height, in string name)",
+				 stop_stream_output, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_add_chapter(in int width, in int height, in string chapter_name)",
+				 add_chapter, nullptr);
+		proc_handler_add(ph, "void aitum_vertical_get_scene(in int width, in int height, out string scene)", get_scene,
+				 nullptr);
+		proc_handler_add(ph, "void aitum_vertical_switch_scene(in int width, in int height, in string scene)",
+				 switch_scene, nullptr);
+	} else {
+		blog(LOG_INFO, "[Multi-Output Canvas] Aitum Vertical detected; skipping legacy procedure aliases to avoid conflicts.");
 	}
 
 	const auto mainWindow = static_cast<QMainWindow *>(obs_frontend_get_main_window());
@@ -1845,7 +1854,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	hide();
 
 	transitionAudioWrapper =
-		obs_source_create_private("vertical_audio_wrapper_source", "vertical_audio_wrapper_source", nullptr);
+		obs_source_create_private("multi_output_audio_wrapper_source", "multi_output_audio_wrapper_source", nullptr);
 	obs_source_set_muted(transitionAudioWrapper, true);
 	auto aw = (struct audio_wrapper_info *)obs_obj_get_data(transitionAudioWrapper);
 	if (aw) {
@@ -5614,7 +5623,7 @@ void CanvasDock::StartVirtualCam()
 		started_canvas = multiCanvas;
 		if (!multiCanvasSource) {
 			multiCanvasSource =
-				obs_source_create_private("vertical_multi_canvas_source", "vertical_multi_canvas_source", nullptr);
+				obs_source_create_private("multi_output_canvas_source", "multi_output_canvas_source", nullptr);
 			void *view_data = obs_obj_get_data(multiCanvasSource);
 			multi_canvas_source_add_canvas(view_data, canvas, canvas_width, canvas_height);
 		}
