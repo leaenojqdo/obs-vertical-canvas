@@ -112,5 +112,8 @@ Persist only reusable session presets and the dock's lightweight UI state. A new
 
 ## Current implementation status
 
-- Phase 0: branch created; source/build audit in progress.
-- Phases 1–5: not implemented.
+- Phase 0: roadmap committed to the fork's `main`; implementation work stays on feature branches.
+- Phase 1: initial UUID groundwork is implemented on `feature/session-identity`: session IDs are persisted, legacy entries receive IDs on load, duplicate IDs in the in-memory dock list are regenerated, and canvas names, main/auxiliary dock IDs, and hotkey IDs are namespaced by session.
+- Phase 1 remaining: UUID-based procedure routing, validation of canvas ownership and downstream-keyer interactions, and a compile/runtime test with duplicate resolutions.
+- Phases 2–5: not implemented.
+- Build status: not yet verified. The upstream build workflow uses OBS 31.1.0; do not distribute or install this branch as a production plugin until a successful build and fork-specific package identity are established.
