@@ -170,6 +170,9 @@ OBSBasicSettings::OBSBasicSettings(CanvasDock *canvas_dock, QMainWindow *parent)
 				   QVariant(VIRTUAL_CAMERA_VERTICAL));
 	virtualCameraMode->addItem(QString::fromUtf8(obs_module_text("VirtualCameraModeMain")), QVariant(VIRTUAL_CAMERA_MAIN));
 	virtualCameraMode->addItem(QString::fromUtf8(obs_module_text("VirtualCameraModeBoth")), QVariant(VIRTUAL_CAMERA_BOTH));
+	virtualCameraMode->setEnabled(false);
+	virtualCameraMode->setToolTip(
+		QStringLiteral("Disabled until the plugin can own an isolated virtual-camera output per production."));
 
 	generalLayout->addRow(QString::fromUtf8(obs_frontend_get_locale_string("Basic.VCam.VirtualCamera")), virtualCameraMode);
 
