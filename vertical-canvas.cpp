@@ -6137,6 +6137,7 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 			multi_output_log(LOG_ERROR,
 					 "[Multi-Output Canvas] Failed to create audio encoder for session %s, track %zu",
 					 sessionId.toUtf8().constData(), track + 1);
+			idx++;
 			continue;
 		}
 
@@ -6148,6 +6149,9 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 			}
 		} else {
 			obs_encoder_release(encoder);
+			if (oldEncoder) {
+				obs_encoder_release(oldEncoder);
+			}
 		}
 		idx++;
 	}
