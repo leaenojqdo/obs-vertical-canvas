@@ -108,7 +108,7 @@ static void save_canvas()
 	obs_data_t *config = obs_data_create_from_json_file_safe(path, "bak");
 	if (!config) {
 		config = obs_data_create();
-		blog(LOG_INFO, "[Vertical Canvas] New configuration file");
+		blog(LOG_INFO, "[Multi-Output Canvas] New configuration file");
 	}
 	const auto canvas = obs_data_array_create();
 	if (sessionTabs) {
@@ -132,9 +132,9 @@ static void save_canvas()
 	obs_data_set_array(config, "canvas", canvas);
 	obs_data_array_release(canvas);
 	if (obs_data_save_json_safe(config, path, "tmp", "bak")) {
-		blog(LOG_INFO, "[Vertical Canvas] Saved settings");
+		blog(LOG_INFO, "[Multi-Output Canvas] Saved settings");
 	} else {
-		blog(LOG_ERROR, "[Vertical Canvas] Failed saving settings");
+		blog(LOG_ERROR, "[Multi-Output Canvas] Failed saving settings");
 	}
 	obs_data_release(config);
 	bfree(path);
@@ -768,11 +768,11 @@ bool version_info_downloaded(void *param, struct file_download_data *file)
 bool obs_module_load(void)
 {
 	if (obs_get_module("aitum-stream-suite")) {
-		blog(LOG_ERROR, "[Vertical Canvas] Aitum Stream Suite detected, please uninstall it to use Vertical Canvas.");
+		blog(LOG_ERROR, "[Multi-Output Canvas] Aitum Stream Suite detected, please uninstall it to use Vertical Canvas.");
 		return false;
 	}
 
-	blog(LOG_INFO, "[Vertical Canvas] loaded version %s", PROJECT_VERSION);
+	blog(LOG_INFO, "[Multi-Output Canvas] loaded version %s", PROJECT_VERSION);
 	obs_frontend_add_event_callback(frontend_event, nullptr);
 
 	obs_register_source(&audio_wrapper_source);
@@ -6240,7 +6240,7 @@ void CanvasDock::ShowNoReplayOutputError()
 	if (astrcmpi(mode, "Advanced") == 0) {
 		const char *recType = config_get_string(config, "AdvOut", "RecType");
 		if (astrcmpi(recType, "FFmpeg") == 0) {
-			blog(LOG_WARNING, "[Vertical Canvas] error starting backtrack: custom ffmpeg");
+			blog(LOG_WARNING, "[Multi-Output Canvas] error starting backtrack: custom ffmpeg");
 			if (isVisible()) {
 				QMessageBox::warning(this, QString::fromUtf8(obs_module_text("backtrackStartFail")),
 						     QString::fromUtf8(obs_module_text("backtrackCustomFfmpeg")));
@@ -6248,7 +6248,7 @@ void CanvasDock::ShowNoReplayOutputError()
 			return;
 		}
 	}
-	blog(LOG_WARNING, "[Vertical Canvas] error starting backtrack: no replay buffer found");
+	blog(LOG_WARNING, "[Multi-Output Canvas] error starting backtrack: no replay buffer found");
 	if (isVisible()) {
 		QMessageBox::warning(this, QString::fromUtf8(obs_module_text("backtrackStartFail")),
 				     QString::fromUtf8(obs_module_text("backtrackNoReplayBuffer")));
@@ -6310,7 +6310,7 @@ void CanvasDock::StartReplayBuffer()
 		}
 		if (!enc) {
 			obs_output_release(replay_output);
-			blog(LOG_WARNING, "[Vertical Canvas] error starting backtrack: no video encoder found");
+			blog(LOG_WARNING, "[Multi-Output Canvas] error starting backtrack: no video encoder found");
 			return;
 		}
 
@@ -6836,7 +6836,7 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 	CreateStreamOutput(it);
 	const bool started_video = StartVideo();
 	if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
-		blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
+		blog(LOG_INFO, "[Multi-Output Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
 		auto venc_name = obs_data_get_string(it->settings, "video_encoder");
 		if (!venc_name || venc_name[0] == '\0') {
 			//use main encoder
@@ -6932,7 +6932,7 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 			obs_output_set_audio_encoder(it->output, aenc, 0);
 		}
 	} else {
-		blog(LOG_INFO, "[Vertical Canvas] Start output '%s'", it->name.c_str());
+		blog(LOG_INFO, "[Multi-Output Canvas] Start output '%s'", it->name.c_str());
 		auto old_enc = obs_output_get_video_encoder(it->output);
 		auto new_enc = GetStreamVideoEncoder();
 		if (old_enc != new_enc) {
@@ -7154,7 +7154,7 @@ void CanvasDock::StartStream()
 		}
 	}
 	if (!to_start) {
-		blog(LOG_WARNING, "[Vertical Canvas] No stream output to start");
+		blog(LOG_WARNING, "[Multi-Output Canvas] No stream output to start");
 		QMetaObject::invokeMethod(this, "OnStreamStop", Q_ARG(int, OBS_OUTPUT_SUCCESS),
 					  Q_ARG(QString, QString::fromUtf8("")), Q_ARG(QString, QString::fromUtf8("")),
 					  Q_ARG(QString, QString::fromUtf8("")));
@@ -7184,7 +7184,7 @@ void CanvasDock::StartStream()
 
 		CreateStreamOutput(it);
 		if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
-			blog(LOG_INFO, "[Vertical Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
+			blog(LOG_INFO, "[Multi-Output Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
 			auto venc_name = obs_data_get_string(it->settings, "video_encoder");
 			if (!venc_name || venc_name[0] == '\0') {
 				//use main encoder
@@ -7286,7 +7286,7 @@ void CanvasDock::StartStream()
 				obs_encoder_release(old_enc);
 			}
 		} else {
-			blog(LOG_INFO, "[Vertical Canvas] Start output '%s'", it->name.c_str());
+			blog(LOG_INFO, "[Multi-Output Canvas] Start output '%s'", it->name.c_str());
 			if (!video_encoder) {
 				video_encoder = GetStreamVideoEncoder();
 			} else {
@@ -8332,9 +8332,9 @@ void CanvasDock::HandleRecordError(int code, QString last_error)
 {
 	if (code != OBS_OUTPUT_SUCCESS) {
 		if (!last_error.isEmpty()) {
-			blog(LOG_WARNING, "[Vertical Canvas] record stop error %s", last_error.toUtf8().constData());
+			blog(LOG_WARNING, "[Multi-Output Canvas] record stop error %s", last_error.toUtf8().constData());
 		} else {
-			blog(LOG_WARNING, "[Vertical Canvas] record stop error %i", code);
+			blog(LOG_WARNING, "[Multi-Output Canvas] record stop error %i", code);
 		}
 	}
 	if (code == OBS_OUTPUT_UNSUPPORTED && isVisible()) {
@@ -8460,9 +8460,9 @@ void CanvasDock::OnStreamStop(int code, QString last_error, QString stream_serve
 	}
 	if (code != OBS_OUTPUT_SUCCESS) {
 		if (use_last_error && !last_error.isEmpty()) {
-			blog(LOG_WARNING, "[Vertical Canvas] stream stop error %s", last_error.toUtf8().constData());
+			blog(LOG_WARNING, "[Multi-Output Canvas] stream stop error %s", last_error.toUtf8().constData());
 		} else {
-			blog(LOG_WARNING, "[Vertical Canvas] stream stop error %i", code);
+			blog(LOG_WARNING, "[Multi-Output Canvas] stream stop error %i", code);
 		}
 	}
 	if (encode_error) {
@@ -9697,9 +9697,9 @@ void CanvasDock::AskUpdate()
 		}
 		obs_data_set_int(config, "skip_version", sv);
 		if (obs_data_save_json_safe(config, path, "tmp", "bak")) {
-			blog(LOG_INFO, "[Vertical Canvas] Saved settings");
+			blog(LOG_INFO, "[Multi-Output Canvas] Saved settings");
 		} else {
-			blog(LOG_ERROR, "[Vertical Canvas] Failed saving settings");
+			blog(LOG_ERROR, "[Multi-Output Canvas] Failed saving settings");
 		}
 	}
 	obs_data_release(config);
