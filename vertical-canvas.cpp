@@ -131,6 +131,25 @@ static bool apply_session_audio_mixers_to_scene(obs_scene_t *scene, obs_sceneite
 static bool apply_session_audio_mixers_to_canvas(void *param, obs_source_t *sceneSource)
 {
 	auto *context = static_cast<SessionAudioMixerContext *>(param);
+	if (obs_source_get_output_flags(sceneSource) & OBS_SOURCE_AUDIO) {
+		const uint32_t previousMask = obs_source_get_audio_mixers(sceneSource);
+		obs_source_set_audio_mixers(sceneSource, context->mixerMask);
+		const uint32_t appliedMask = obs_source_get_audio_mixers(sceneSource);
+		context->routedSources++;
+		if (appliedMask != context->mixerMask) {
+			context->mismatchedSources++;
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] Canvas scene root '%s' (%s @%p) mixer mask mismatch: previous=0x%02x expected=0x%02x actual=0x%02x",
+					 obs_source_get_name(sceneSource), obs_source_get_id(sceneSource),
+					 (void *)sceneSource, previousMask, context->mixerMask, appliedMask);
+		} else {
+			multi_output_log(LOG_DEBUG,
+					 "[Multi-Output Canvas] Canvas scene root '%s' (%s @%p) routed to mixer mask 0x%02x",
+					 obs_source_get_name(sceneSource), obs_source_get_id(sceneSource),
+					 (void *)sceneSource, appliedMask);
+		}
+	}
+
 	obs_scene_t *scene = obs_scene_from_source(sceneSource);
 	if (scene && context->visitedScenes.insert(scene).second) {
 		obs_scene_enum_items(scene, apply_session_audio_mixers_to_scene, context);
