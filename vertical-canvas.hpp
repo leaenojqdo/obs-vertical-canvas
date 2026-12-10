@@ -456,6 +456,7 @@ public:
 	~CanvasDock();
 	QString GetSessionId() const { return sessionId; }
 	QString GetSessionName() const { return sessionName; }
+	void SetSessionName(const QString &name) { sessionName = name; }
 	QString GetCanvasName() const { return canvasName; }
 	QString GetCompositeCanvasName() const { return QStringLiteral("MultiOutputComposite_%1").arg(sessionId); }
 	QString GetHotkeyId(const QString &name) const { return QStringLiteral("MultiOutputCanvas_%1_%2").arg(sessionId, name); }
