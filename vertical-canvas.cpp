@@ -6309,9 +6309,9 @@ void CanvasDock::StartReplayBuffer()
 			return;
 		}
 
-		// Read the profile's replay settings without starting OBS's global
-		// replay buffer. This production owns a separate replay_output and
-		// must never toggle the main OBS replay-buffer output as a side effect.
+		// Read the profile's replay settings without explicitly starting
+		// OBS's global replay buffer to discover its encoder or directory.
+		// SetRecordAudioEncoders() still has a separate global-encoder fallback.
 		auto settings = obs_output_get_settings(replay_output);
 		obs_output_release(replay_output);
 
