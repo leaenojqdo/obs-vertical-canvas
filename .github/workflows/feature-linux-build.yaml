@@ -79,6 +79,10 @@ jobs:
             echo "::error::OBS did not complete the Multi-Output Canvas startup sequence"
             exit 1
           fi
+          if ! grep -Fq "[Multi-Output Canvas] Preview video ready for session" obs.log; then
+            echo "::error::The production canvas did not initialize its video mix"
+            exit 1
+          fi
 
 
       - name: Upload Linux build artifacts
