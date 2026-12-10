@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QTimer>
 #include <QToolBar>
+#include <QUuid>
 #include <QWidgetAction>
 
 #include "audio-wrapper-source.h"
@@ -52,8 +53,6 @@ OBS_MODULE_USE_DEFAULT_LOCALE("vertical-canvas", "en-US")
 #define HELPER_ROT_BREAKPONT 45.0f
 
 #define SPACER_LABEL_MARGIN 6.0f
-
-#define CANVAS_NAME "Aitum Vertical"
 
 inline std::list<CanvasDock *> canvas_docks;
 
@@ -693,19 +692,27 @@ void obs_module_post_load(void)
 	if (!count) {
 		const auto canvasDock = new CanvasDock(nullptr, main_window);
 		const QString title = QString::fromUtf8(obs_module_text("Vertical"));
-		const auto name = "VerticalCanvasDock";
-		obs_frontend_add_dock_by_id(name, title.toUtf8().constData(), canvasDock);
-		canvas_docks.push_back(canvasDock);
+		const auto name = canvasDock->GetDockId().toUtf8();
+		if (obs_frontend_add_dock_by_id(name.constData(), title.toUtf8().constData(), canvasDock)) {
+			canvas_docks.push_back(canvasDock);
+		} else {
+			blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register session dock %s", canvasDock->GetSessionId().toUtf8().constData());
+			delete canvasDock;
+		}
 		blog(LOG_INFO, "[Vertical Canvas] New Canvas created");
 	} else {
 		for (size_t i = 0; i < count; i++) {
 			const auto item = obs_data_array_item(canvas, i);
 			const auto canvasDock = new CanvasDock(item, main_window);
 			const QString title = QString::fromUtf8(obs_module_text("Vertical"));
-			const auto name = "VerticalCanvasDock";
-			obs_frontend_add_dock_by_id(name, title.toUtf8().constData(), canvasDock);
+			const auto name = canvasDock->GetDockId().toUtf8();
+			if (obs_frontend_add_dock_by_id(name.constData(), title.toUtf8().constData(), canvasDock)) {
+				canvas_docks.push_back(canvasDock);
+			} else {
+				blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register session dock %s", canvasDock->GetSessionId().toUtf8().constData());
+				delete canvasDock;
+			}
 			obs_data_release(item);
-			canvas_docks.push_back(canvasDock);
 		}
 	}
 	obs_data_array_release(canvas);
@@ -1022,6 +1029,11 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		obs_data_set_bool(settings, "backtrack", true);
 		first_time = true;
 	}
+	sessionId = QString::fromUtf8(obs_data_get_string(settings, "session_id"));
+	if (QUuid::fromString(sessionId).isNull()) {
+		sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
+	}
+	canvasName = QStringLiteral("Multi Output Canvas %1").arg(sessionId);
 	partnerBlockTime = (time_t)obs_data_get_int(settings, "partner_block");
 	canvas_width = (uint32_t)obs_data_get_int(settings, "width");
 	if ((canvas_width & 1) == 1) {
@@ -1169,17 +1181,23 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	scenesDock = new CanvasScenesDock(this, parent);
 	scenesDock->SetGridMode(obs_data_get_bool(settings, "grid_mode"));
 
-	const auto scenesName = "VerticalCanvasDockScenes";
+	const auto scenesName = QStringLiteral("MultiOutputCanvasDockScenes_%1").arg(sessionId).toUtf8();
 	const auto scenesTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Scenes"));
-	obs_frontend_add_dock_by_id(scenesName, scenesTitle.toUtf8().constData(), scenesDock);
+	if (!obs_frontend_add_dock_by_id(scenesName.constData(), scenesTitle.toUtf8().constData(), scenesDock)) {
+		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register scenes dock for session %s", sessionId.toUtf8().constData());
+	}
 	sourcesDock = new CanvasSourcesDock(this, parent);
-	const auto sourcesName = "VerticalCanvasDockSources";
+	const auto sourcesName = QStringLiteral("MultiOutputCanvasDockSources_%1").arg(sessionId).toUtf8();
 	const auto sourcesTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Sources"));
-	obs_frontend_add_dock_by_id(sourcesName, sourcesTitle.toUtf8().constData(), sourcesDock);
+	if (!obs_frontend_add_dock_by_id(sourcesName.constData(), sourcesTitle.toUtf8().constData(), sourcesDock)) {
+		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register sources dock for session %s", sessionId.toUtf8().constData());
+	}
 	transitionsDock = new CanvasTransitionsDock(this, parent);
-	const auto transitionsName = "VerticalCanvasDockTransitions";
+	const auto transitionsName = QStringLiteral("MultiOutputCanvasDockTransitions_%1").arg(sessionId).toUtf8();
 	const auto transitionsTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.SceneTransitions"));
-	obs_frontend_add_dock_by_id(transitionsName, transitionsTitle.toUtf8().constData(), transitionsDock);
+	if (!obs_frontend_add_dock_by_id(transitionsName.constData(), transitionsTitle.toUtf8().constData(), transitionsDock)) {
+		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register transitions dock for session %s", sessionId.toUtf8().constData());
+	}
 	preview->setObjectName(QStringLiteral("preview"));
 	preview->setMinimumSize(QSize(24, 24));
 	QSizePolicy sizePolicy1(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -1346,9 +1364,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	});
 
 	backtrack_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockStartBacktrack",
+		GetHotkeyId(QStringLiteral("StartBacktrack")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_module_text("BacktrackOn"))).toUtf8().constData(),
-		"VerticalCanvasDockStopBacktrack",
+		GetHotkeyId(QStringLiteral("StopBacktrack")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_module_text("BacktrackOff"))).toUtf8().constData(),
 		[](void *param, obs_hotkey_pair_id, obs_hotkey_t *, bool pressed) {
 			auto cd = (CanvasDock *)param;
@@ -1519,9 +1537,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	signal_handler_connect(sh, "source_save", source_save, this);
 
 	virtual_cam_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockStartVirtualCam",
+		GetHotkeyId(QStringLiteral("StartVirtualCam")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StartVirtualCam"))).toUtf8().constData(),
-		"VerticalCanvasDockStopVirtualCam",
+		GetHotkeyId(QStringLiteral("StopVirtualCam")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StopVirtualCam"))).toUtf8().constData(),
 		start_virtual_cam_hotkey, stop_virtual_cam_hotkey, this, this);
 
@@ -1532,9 +1550,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(stop_hotkey);
 
 	record_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockStartRecording",
+		GetHotkeyId(QStringLiteral("StartRecording")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StartRecording"))).toUtf8().constData(),
-		"VerticalCanvasDockStopRecording",
+		GetHotkeyId(QStringLiteral("StopRecording")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StopRecording"))).toUtf8().constData(),
 		start_recording_hotkey, stop_recording_hotkey, this, this);
 
@@ -1545,9 +1563,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(stop_hotkey);
 
 	stream_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockStartStreaming",
+		GetHotkeyId(QStringLiteral("StartStreaming")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StartStreaming"))).toUtf8().constData(),
-		"VerticalCanvasDockStopStreaming",
+		GetHotkeyId(QStringLiteral("StopStreaming")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.StopStreaming"))).toUtf8().constData(),
 		start_streaming_hotkey, stop_streaming_hotkey, this, this);
 
@@ -1558,9 +1576,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(stop_hotkey);
 
 	pause_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockPause",
+		GetHotkeyId(QStringLiteral("Pause")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.PauseRecording"))).toUtf8().constData(),
-		"VerticalCanvasDockUnpause",
+		GetHotkeyId(QStringLiteral("Unpause")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.UnpauseRecording")))
 			.toUtf8()
 			.constData(),
@@ -1573,11 +1591,11 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(stop_hotkey);
 
 	preview_hotkey = obs_hotkey_pair_register_frontend(
-		"VerticalCanvasDockShowPreview",
+		GetHotkeyId(QStringLiteral("ShowPreview")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.PreviewConextMenu.Enable")))
 			.toUtf8()
 			.constData(),
-		"VerticalCanvasDockHidePreview",
+		GetHotkeyId(QStringLiteral("HidePreview")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Preview.Disable"))).toUtf8().constData(),
 		show_preview_hotkey, hide_preview_hotkey, this, this);
 
@@ -1588,7 +1606,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(stop_hotkey);
 
 	chapter_hotkey = obs_hotkey_register_frontend(
-		"VerticalCanvasDockChapter",
+		GetHotkeyId(QStringLiteral("Chapter")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.AddChapterMarker")))
 			.toUtf8()
 			.constData(),
@@ -1599,7 +1617,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(start_hotkey);
 
 	split_hotkey = obs_hotkey_register_frontend(
-		"VerticalCanvasDockSplit",
+		GetHotkeyId(QStringLiteral("Split")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.SplitFile"))).toUtf8().constData(),
 		recording_split_hotkey, this);
 
@@ -1608,7 +1626,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	obs_data_array_release(start_hotkey);
 
 	save_backtrack_hotkey = obs_hotkey_register_frontend(
-		"VerticalCanvasDockSaveBacktrack",
+		GetHotkeyId(QStringLiteral("SaveBacktrack")).toUtf8().constData(),
 		(title + " " + QString::fromUtf8(obs_module_text("BacktrackSave"))).toUtf8().constData(),
 		[](void *param, obs_hotkey_id id, obs_hotkey_t *hotkey, bool pressed) {
 			UNUSED_PARAMETER(id);
@@ -1779,7 +1797,7 @@ CanvasDock::~CanvasDock()
 
 	auto ph = obs_get_proc_handler();
 	calldata_t cd = {0};
-	calldata_set_string(&cd, "canvas_name", CANVAS_NAME);
+	calldata_set_string(&cd, "canvas_name", canvasName.toUtf8().constData());
 	proc_handler_call(ph, "downstream_keyer_remove_canvas", &cd);
 	calldata_free(&cd);
 
@@ -5247,7 +5265,7 @@ bool CanvasDock::StartVideo()
 	obs_frontend_canvas_list cl = {};
 	obs_frontend_get_canvases(&cl);
 	for (size_t i = 0; i < cl.canvases.num; i++) {
-		if (strcmp(obs_canvas_get_name(cl.canvases.array[i]), CANVAS_NAME) == 0 &&
+		if (strcmp(obs_canvas_get_name(cl.canvases.array[i]), canvasName.toUtf8().constData()) == 0 &&
 		    !obs_canvas_removed(cl.canvases.array[i])) {
 			c = obs_canvas_get_ref(cl.canvases.array[i]);
 			break;
@@ -5257,11 +5275,11 @@ bool CanvasDock::StartVideo()
 	if (canvas) {
 		obs_canvas_release(canvas);
 	}
-	canvas = c ? c : obs_frontend_add_canvas(CANVAS_NAME, nullptr, PROGRAM);
+	canvas = c ? c : obs_frontend_add_canvas(canvasName.toUtf8().constData(), nullptr, PROGRAM);
 	auto ph = obs_get_proc_handler();
 	calldata_t cd2 = {0};
 	calldata_set_ptr(&cd2, "canvas", canvas);
-	calldata_set_string(&cd2, "canvas_name", CANVAS_NAME);
+	calldata_set_string(&cd2, "canvas_name", canvasName.toUtf8().constData());
 	calldata_set_ptr(&cd2, "get_transitions", (void *)CanvasDock::get_transitions);
 	calldata_set_ptr(&cd2, "get_transitions_data", this);
 	proc_handler_call(ph, "downstream_keyer_add_canvas", &cd2);
@@ -7168,6 +7186,7 @@ bool CanvasDock::VirtualCameraActive()
 obs_data_t *CanvasDock::SaveSettings()
 {
 	auto save_data = obs_data_create();
+	obs_data_set_string(save_data, "session_id", sessionId.toUtf8().constData());
 	if (!currentSceneName.isEmpty()) {
 		auto cs = currentSceneName.toUtf8();
 		obs_data_set_string(save_data, "current_scene", cs.constData());
