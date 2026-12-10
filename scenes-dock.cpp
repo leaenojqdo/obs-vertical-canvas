@@ -250,6 +250,7 @@ CanvasScenesDock::CanvasScenesDock(CanvasDock *canvas_dock, QWidget *parent) : Q
 	setMinimumWidth(100);
 	setMinimumHeight(50);
 
+	// Passing this installs the layout on the widget; do not call setLayout() again.
 	auto mainLayout = new QVBoxLayout(this);
 	mainLayout->setContentsMargins(0, 0, 0, 0);
 	sceneList = new QListWidget();
