@@ -329,6 +329,7 @@ private:
 	void AddSourceToScene(obs_source_t *source);
 	void AddSourceTypeToMenu(QMenu *popup, const char *source_type, const char *name);
 
+	bool EnsureCanvas();
 	bool StartVideo();
 	void HandleRecordError(int code, QString last_error);
 
