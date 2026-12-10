@@ -13,6 +13,7 @@
 
 #include <QGuiApplication>
 #include <QLineEdit>
+#include <QInputDialog>
 #include <QListWidget>
 #include <QMainWindow>
 #include <QMenu>
@@ -25,6 +26,7 @@
 #include <QToolButton>
 #include <QSplitter>
 #include <QTabWidget>
+#include <QTabBar>
 #include <QUuid>
 #include <QWidgetAction>
 
@@ -909,6 +911,26 @@ void obs_module_post_load(void)
 	sessionTabs->setMovable(true);
 	sessionTabs->setTabsClosable(true);
 	QObject::connect(sessionTabs, &QTabWidget::tabCloseRequested, sessionTabs, close_session_tab);
+	QObject::connect(sessionTabs->tabBar(), &QTabBar::tabBarDoubleClicked, sessionTabs, [](int index) {
+		if (index < 0) {
+			return;
+		}
+		auto dock = qobject_cast<CanvasDock *>(sessionTabs->widget(index));
+		if (!dock || dock->IsClosingForRemoval()) {
+			return;
+		}
+		bool accepted = false;
+		const auto name = QInputDialog::getText(
+			sessionTabs, QString::fromUtf8(obs_module_text("RenameProduction")),
+			QString::fromUtf8(obs_module_text("ProductionName")), QLineEdit::Normal,
+			dock->GetSessionName(), &accepted).trimmed();
+		if (!accepted || name.isEmpty()) {
+			return;
+		}
+		dock->SetSessionName(name);
+		sessionTabs->setTabText(index, name);
+		save_canvas();
+	});
 	QObject::connect(sessionTabs, &QTabWidget::currentChanged, sessionTabs, [](int index) {
 		auto activeDock = index >= 0 ? qobject_cast<CanvasDock *>(sessionTabs->widget(index)) : nullptr;
 		for (const auto &dock : canvas_docks) {
