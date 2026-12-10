@@ -295,7 +295,7 @@ static void route_session_audio_source(obs_source_t *source, SessionAudioMixerCo
 
 static bool session_audio_encoder_matches(obs_output_t *output, int mixerIndex)
 {
-	if (!output || mixerIndex < 0 || mixerIndex >= MAX_AUDIO_MIXES) {
+	if (!output || mixerIndex <= 0 || mixerIndex >= MAX_AUDIO_MIXES) {
 		return false;
 	}
 	obs_encoder_t *encoder = obs_output_get_audio_encoder(output, 0);
@@ -6495,7 +6495,7 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 	// Each production owns one dedicated libobs mixer. Encoders still consume
 	// the shared audio engine, but their mixer index selects only sources routed
 	// to this session's bus rather than the global program mix.
-	if (audioMixerIndex < 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
+	if (audioMixerIndex <= 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
 		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start audio for session %s: no isolated mixer is assigned",
 				 sessionId.toUtf8().constData());
 		return;
@@ -7262,7 +7262,7 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 	if (closingForRemoval || it == streamOutputs.end()) {
 		return;
 	}
-	if (audioMixerIndex < 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
+	if (audioMixerIndex <= 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
 		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s: no isolated audio mixer is assigned",
 				 it->name.c_str(), sessionId.toUtf8().constData());
 		return;
@@ -7614,7 +7614,7 @@ obs_encoder_t *CanvasDock::GetStreamAudioEncoder()
 			obs_data_set_int(audio_settings, "bitrate", audioBitrate);
 		}
 	}
-	if (audioMixerIndex < 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
+	if (audioMixerIndex <= 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
 		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to create stream audio encoder for session %s: no isolated mixer is assigned",
 				 sessionId.toUtf8().constData());
 		obs_data_release(audio_settings);
@@ -7662,7 +7662,7 @@ void CanvasDock::StartStream()
 	if (closingForRemoval) {
 		return;
 	}
-	if (audioMixerIndex < 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
+	if (audioMixerIndex <= 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
 		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start streams in session %s: no isolated audio mixer is assigned",
 				 sessionId.toUtf8().constData());
 		return;
@@ -8208,7 +8208,7 @@ void CanvasDock::SetAudioMixerIndex(int index)
 
 void CanvasDock::ApplySessionAudioMixers()
 {
-	if (!canvas || audioMixerIndex < 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
+	if (!canvas || audioMixerIndex <= 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
 		return;
 	}
 	SessionAudioMixerContext context = {};
