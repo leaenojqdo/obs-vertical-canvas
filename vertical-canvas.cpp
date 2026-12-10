@@ -951,6 +951,11 @@ void obs_module_post_load(void)
 	}
 	obs_data_array_release(canvas);
 
+	auto activeDock = qobject_cast<CanvasDock *>(sessionTabs->currentWidget());
+	for (const auto &dock : canvas_docks) {
+		dock->SetSessionVisible(dock == activeDock);
+	}
+
 	auto addButton = new QToolButton(sessionTabs);
 	addButton->setText("+");
 	addButton->setToolTip(QString::fromUtf8(obs_module_text("AddProduction")));
