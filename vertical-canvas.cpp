@@ -729,6 +729,7 @@ void vendor_request_unpause_recording(obs_data_t *request_data, obs_data_t *resp
 
 update_info_t *version_update_info = nullptr;
 
+#ifndef MULTI_OUTPUT_CANVAS_DISABLE_UPSTREAM_UPDATE_CHECK
 bool version_info_downloaded(void *param, struct file_download_data *file)
 {
 	UNUSED_PARAMETER(param);
@@ -744,6 +745,7 @@ bool version_info_downloaded(void *param, struct file_download_data *file)
 	}
 	return true;
 }
+#endif
 
 bool obs_module_load(void)
 {
@@ -848,6 +850,7 @@ void obs_module_post_load(void)
 	}
 	obs_data_array_release(canvas);
 
+#ifndef MULTI_OUTPUT_CANVAS_DISABLE_UPSTREAM_UPDATE_CHECK
 	std::string url = "https://api.aitum.tv/plugin/vertical?version=" PROJECT_VERSION;
 	const char *pguid = config_get_string(obs_frontend_get_app_config(), "General", "InstallGUID");
 	if (pguid) {
@@ -856,6 +859,12 @@ void obs_module_post_load(void)
 	}
 
 	version_update_info = update_info_create_single("[Vertical Canvas]", "OBS", url.c_str(), version_info_downloaded, nullptr);
+#else
+	// The upstream updater sends the OBS install GUID to Aitum's API. This
+	// community fork intentionally disables that check until it has its own
+	// transparent, opt-in release/update mechanism.
+	version_update_info = nullptr;
+#endif
 
 	if (!vendor) {
 		vendor = obs_websocket_register_vendor("aitum-vertical-canvas");
