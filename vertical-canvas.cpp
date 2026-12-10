@@ -2077,17 +2077,17 @@ CanvasDock::~CanvasDock()
 				 "[Multi-Output Canvas] Session %s is unloading with outputs still active after the shutdown wait; disconnecting callbacks and retaining their media resources until OBS exits",
 				 sessionId.toUtf8().constData());
 		for (auto output : outputsToStop) {
-			auto signals = obs_output_get_signal_handler(output);
-			signal_handler_disconnect(signals, "start", record_output_start, this);
-			signal_handler_disconnect(signals, "stop", record_output_stop, this);
-			signal_handler_disconnect(signals, "stopping", record_output_stopping, this);
-			signal_handler_disconnect(signals, "saved", replay_saved, this);
-			signal_handler_disconnect(signals, "start", replay_output_start, this);
-			signal_handler_disconnect(signals, "stop", replay_output_stop, this);
-			signal_handler_disconnect(signals, "start", stream_output_start, this);
-			signal_handler_disconnect(signals, "stop", stream_output_stop, this);
-			signal_handler_disconnect(signals, "start", virtual_cam_output_start, this);
-			signal_handler_disconnect(signals, "stop", virtual_cam_output_stop, this);
+			auto outputSignalHandler = obs_output_get_signal_handler(output);
+			signal_handler_disconnect(outputSignalHandler, "start", record_output_start, this);
+			signal_handler_disconnect(outputSignalHandler, "stop", record_output_stop, this);
+			signal_handler_disconnect(outputSignalHandler, "stopping", record_output_stopping, this);
+			signal_handler_disconnect(outputSignalHandler, "saved", replay_saved, this);
+			signal_handler_disconnect(outputSignalHandler, "start", replay_output_start, this);
+			signal_handler_disconnect(outputSignalHandler, "stop", replay_output_stop, this);
+			signal_handler_disconnect(outputSignalHandler, "start", stream_output_start, this);
+			signal_handler_disconnect(outputSignalHandler, "stop", stream_output_stop, this);
+			signal_handler_disconnect(outputSignalHandler, "start", virtual_cam_output_start, this);
+			signal_handler_disconnect(outputSignalHandler, "stop", virtual_cam_output_stop, this);
 		}
 	}
 
@@ -5910,7 +5910,6 @@ void CanvasDock::StartRecord()
 		bool use_native = strcmp(format, "hybrid_mp4") == 0;
 		const char *output_id = use_native ? "mp4_output" : "ffmpeg_muxer";
 		if (!recordOutput || strcmp(obs_output_get_id(recordOutput), output_id) != 0) {
-			auto old_enc = obs_output_get_video_encoder(recordOutput);
 			obs_output_release(recordOutput);
 
 			recordOutput = obs_output_create(output_id, "vertical_canvas_record", nullptr, nullptr);
@@ -5929,12 +5928,6 @@ void CanvasDock::StartRecord()
 		}
 		if (!recordOutput || strcmp(obs_output_get_id(recordOutput), obs_output_get_id(output)) != 0) {
 			auto old_enc = obs_output_get_video_encoder(recordOutput);
-			for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-				auto old_audio_enc = obs_output_get_audio_encoder(recordOutput, i);
-				if (old_audio_enc) {
-
-				}
-			}
 			obs_output_release(recordOutput);
 
 			recordOutput = obs_output_create(obs_output_get_id(output), "vertical_canvas_record", nullptr, nullptr);
@@ -7021,8 +7014,6 @@ void CanvasDock::CreateStreamOutput(std::vector<StreamServer>::iterator it)
 			if (obs_output_active(it->output)) {
 				obs_output_stop(it->output);
 			}
-			auto old_enc = obs_output_get_video_encoder(it->output);
-			auto old_audio_enc = obs_output_get_audio_encoder(it->output, 0);
 			obs_output_release(it->output);
 
 		}
@@ -9362,8 +9353,6 @@ bool CanvasDock::LoadStreamOutputs(obs_data_array_t *outputs)
 			if (obs_output_active(it->output)) {
 				obs_output_stop(it->output);
 			}
-			auto old_enc = obs_output_get_video_encoder(it->output);
-			auto old_audio_enc = obs_output_get_audio_encoder(it->output, 0);
 			obs_output_release(it->output);
 			obs_service_release(it->service);
 
