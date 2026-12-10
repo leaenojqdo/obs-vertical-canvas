@@ -6854,6 +6854,11 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 				 it->name.c_str(), sessionId.toUtf8().constData());
 		return;
 	}
+	if (!it->service) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Cannot start stream '%s' in session %s: service is unavailable",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
 	CreateStreamOutput(it);
 	if (!it->output) {
 		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Cannot start stream '%s' in session %s: output creation failed",
