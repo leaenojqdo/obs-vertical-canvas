@@ -8644,7 +8644,7 @@ bool CanvasDock::SwapTransition(obs_source_t *newTransition)
 	if (canvas) {
 		obs_canvas_set_channel(canvas, 0, newTransition);
 	}
-	if (audioMixerIndex >= 0) {
+	if (audioMixerIndex > 0) {
 		ApplySessionAudioMixers();
 	}
 	obs_transition_swap_end(newTransition, oldTransition);
