@@ -99,6 +99,7 @@ private:
 	OBSQTDisplay *preview;
 	bool preview_disabled = false;
 	bool sessionVisible = false;
+	bool downstreamKeyerRegistered = false;
 	QFrame *previewDisabledWidget;
 	QPushButton *configButton;
 	OBSWeakSource source;
