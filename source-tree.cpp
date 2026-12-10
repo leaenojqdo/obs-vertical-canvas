@@ -1,4 +1,5 @@
 #include "source-tree.hpp"
+#include "diagnostic-log.hpp"
 #include <obs.h>
 #include <obs-frontend-api.h>
 #include <QAccessible>
@@ -1458,7 +1459,7 @@ void SourceTree::NewGroupEdit(int row)
 {
 	if (!Edit(row)) {
 
-		blog(LOG_WARNING, "Uh, somehow the edit didn't process, this "
+		multi_output_log(LOG_WARNING, "Uh, somehow the edit didn't process, this "
 				  "code should never be reached.\nAnd by "
 				  "\"never be reached\", I mean that "
 				  "theoretically, it should be\nimpossible "
@@ -1575,7 +1576,7 @@ void SourceTree::Remove(OBSSceneItem item, OBSScene scene)
 
 	obs_source_t *sceneSource = obs_scene_get_source(scene);
 	obs_source_t *itemSource = obs_sceneitem_get_source(item);
-	blog(LOG_INFO, "User Removed source '%s' (%s) from scene '%s'", obs_source_get_name(itemSource),
+	multi_output_log(LOG_INFO, "User Removed source '%s' (%s) from scene '%s'", obs_source_get_name(itemSource),
 	     obs_source_get_id(itemSource), sceneSource ? obs_source_get_name(sceneSource) : "");
 }
 
