@@ -1150,9 +1150,10 @@ void OBSBasicSettings::LoadSettings()
 		newVersion->setVisible(true);
 	}
 	resolution->setCurrentText(QString::number(canvasDock->canvas_width) + "x" + QString::number(canvasDock->canvas_height));
-	bool enable = !obs_output_active(canvasDock->recordOutput) && !obs_output_active(canvasDock->virtualCamOutput);
+	bool enable = (!canvasDock->recordOutput || !obs_output_active(canvasDock->recordOutput)) &&
+		      (!canvasDock->virtualCamOutput || !obs_output_active(canvasDock->virtualCamOutput));
 	for (auto it = canvasDock->streamOutputs.begin(); it != canvasDock->streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			enable = false;
 		}
 	}
@@ -1266,7 +1267,7 @@ void OBSBasicSettings::SaveSettings()
 	uint32_t width, height;
 	if (sscanf(res.toUtf8().constData(), "%dx%d", &width, &height) == 2 && width > 0 && height > 0 &&
 	    (width != canvasDock->canvas_width || height != canvasDock->canvas_height)) {
-		if (obs_output_active(canvasDock->replayOutput)) {
+		if (canvasDock->replayOutput && obs_output_active(canvasDock->replayOutput)) {
 			obs_output_stop(canvasDock->replayOutput);
 		}
 
@@ -1365,7 +1366,7 @@ void OBSBasicSettings::SaveSettings()
 			if (sk != canvasDock->streamOutputs[idx].stream_key || ss != canvasDock->streamOutputs[idx].stream_server) {
 				canvasDock->streamOutputs[idx].stream_key = sk;
 				canvasDock->streamOutputs[idx].stream_server = ss;
-				if (obs_output_active(canvasDock->streamOutputs[idx].output)) {
+				if (canvasDock->streamOutputs[idx].output && obs_output_active(canvasDock->streamOutputs[idx].output)) {
 					//TODO restart
 					//StopStream();
 					//StartStream();
