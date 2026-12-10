@@ -1629,6 +1629,10 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	previewContainer->setMinimumWidth(0);
 	inspectorTabs->setMinimumWidth(0);
 	workspace->setChildrenCollapsible(true);
+	// Defer the expensive preview/layout resize until the user releases the
+	// splitter handle. This avoids continuous canvas resizes while docking.
+	workspace->setOpaqueResize(false);
+	workspace->setHandleWidth(6);
 	workspace->addWidget(previewContainer);
 	workspace->addWidget(inspectorTabs);
 	workspace->setStretchFactor(0, 3);
