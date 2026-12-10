@@ -22,6 +22,8 @@
 #include <QPushButton>
 #include <QTimer>
 #include <QToolBar>
+#include <QSplitter>
+#include <QTabWidget>
 #include <QUuid>
 #include <QWidgetAction>
 
@@ -1335,26 +1337,10 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	if (obs_data_get_bool(settings, "scenes_row")) {
 		CreateScenesRow();
 	}
-	scenesDock = new CanvasScenesDock(this, parent);
+	scenesDock = new CanvasScenesDock(this, this);
 	scenesDock->SetGridMode(obs_data_get_bool(settings, "grid_mode"));
-
-	const auto scenesName = GetAuxDockId(QStringLiteral("Scenes")).toUtf8();
-	const auto scenesTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Scenes"));
-	if (!obs_frontend_add_dock_by_id(scenesName.constData(), scenesTitle.toUtf8().constData(), scenesDock)) {
-		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register scenes dock for session %s", sessionId.toUtf8().constData());
-	}
-	sourcesDock = new CanvasSourcesDock(this, parent);
-	const auto sourcesName = GetAuxDockId(QStringLiteral("Sources")).toUtf8();
-	const auto sourcesTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Sources"));
-	if (!obs_frontend_add_dock_by_id(sourcesName.constData(), sourcesTitle.toUtf8().constData(), sourcesDock)) {
-		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register sources dock for session %s", sessionId.toUtf8().constData());
-	}
-	transitionsDock = new CanvasTransitionsDock(this, parent);
-	const auto transitionsName = GetAuxDockId(QStringLiteral("Transitions")).toUtf8();
-	const auto transitionsTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.SceneTransitions"));
-	if (!obs_frontend_add_dock_by_id(transitionsName.constData(), transitionsTitle.toUtf8().constData(), transitionsDock)) {
-		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register transitions dock for session %s", sessionId.toUtf8().constData());
-	}
+	sourcesDock = new CanvasSourcesDock(this, this);
+	transitionsDock = new CanvasTransitionsDock(this, this);
 	preview->setObjectName(QStringLiteral("preview"));
 	preview->setMinimumSize(QSize(24, 24));
 	QSizePolicy sizePolicy1(QSizePolicy::Expanding, QSizePolicy::Expanding);
@@ -1414,7 +1400,6 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	deleteAction->setShortcutContext(Qt::WidgetShortcut);
 	preview->addAction(deleteAction);
 
-	mainLayout->addWidget(preview, 1);
 	preview->setVisible(!preview_disabled);
 
 	previewDisabledWidget = new QFrame;
@@ -1431,9 +1416,30 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	l->addWidget(enablePreviewButton);
 
 	previewDisabledWidget->setLayout(l);
-
-	mainLayout->addWidget(previewDisabledWidget, 1);
 	previewDisabledWidget->setVisible(preview_disabled);
+
+	// Keep each production's scene/source/transition editors inside its own
+	// workspace instead of registering three extra global OBS docks.
+	auto previewContainer = new QWidget(this);
+	auto previewLayout = new QVBoxLayout(previewContainer);
+	previewLayout->setContentsMargins(0, 0, 0, 0);
+	previewLayout->addWidget(preview, 1);
+	previewLayout->addWidget(previewDisabledWidget, 1);
+
+	auto inspectorTabs = new QTabWidget(this);
+	inspectorTabs->addTab(scenesDock, QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Scenes")));
+	inspectorTabs->addTab(sourcesDock, QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Sources")));
+	inspectorTabs->addTab(transitionsDock, QString::fromUtf8(obs_frontend_get_locale_string("Basic.SceneTransitions")));
+
+	auto workspace = new QSplitter(Qt::Horizontal, this);
+	workspace->addWidget(previewContainer);
+	workspace->addWidget(inspectorTabs);
+	workspace->setStretchFactor(0, 3);
+	workspace->setStretchFactor(1, 1);
+	workspace->setCollapsible(0, false);
+	workspace->setCollapsible(1, false);
+	workspace->setSizes({800, 320});
+	mainLayout->addWidget(workspace, 1);
 
 	auto buttonRow = new QHBoxLayout(this);
 	buttonRow->setContentsMargins(0, 0, 0, 0);
@@ -1852,17 +1858,8 @@ CanvasDock::~CanvasDock()
 	obs_source_release(transitionAudioWrapper);
 	transitionAudioWrapper = nullptr;
 
-	// Each session owns three auxiliary OBS docks. Remove their wrappers before
-	// the CanvasDock is destroyed so they cannot outlive their CanvasDock pointer.
-	const auto scenesDockId = GetAuxDockId(QStringLiteral("Scenes")).toUtf8();
-	const auto sourcesDockId = GetAuxDockId(QStringLiteral("Sources")).toUtf8();
-	const auto transitionsDockId = GetAuxDockId(QStringLiteral("Transitions")).toUtf8();
-	obs_frontend_remove_dock(scenesDockId.constData());
-	obs_frontend_remove_dock(sourcesDockId.constData());
-	obs_frontend_remove_dock(transitionsDockId.constData());
-	sourcesDock = nullptr;
-	scenesDock = nullptr;
-	transitionsDock = nullptr;
+	// The inspector widgets are children of this CanvasDock and are released
+	// automatically with the session page.
 	auto sh = obs_get_signal_handler();
 	signal_handler_disconnect(sh, "source_rename", source_rename, this);
 	signal_handler_disconnect(sh, "source_remove", source_remove, this);
