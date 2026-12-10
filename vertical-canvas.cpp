@@ -1185,7 +1185,11 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	canvasName = QStringLiteral("Multi Output Canvas %1").arg(sessionId);
 	sessionName = QString::fromUtf8(obs_data_get_string(settings, "session_name"));
 	if (sessionName.trimmed().isEmpty()) {
-		sessionName = QString::fromUtf8(obs_module_text("DefaultSessionName")).arg(canvas_docks.size() + 1);
+		int sessionNumber = 1;
+		do {
+			sessionName = QString::fromUtf8(obs_module_text("DefaultSessionName")).arg(sessionNumber++);
+		} while (std::any_of(canvas_docks.begin(), canvas_docks.end(),
+				    [this](const CanvasDock *dock) { return dock && dock->GetSessionName() == sessionName; }));
 	}
 	partnerBlockTime = (time_t)obs_data_get_int(settings, "partner_block");
 	canvas_width = (uint32_t)obs_data_get_int(settings, "width");
