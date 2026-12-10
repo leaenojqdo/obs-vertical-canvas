@@ -7531,7 +7531,7 @@ void CanvasDock::StartStream()
 				std::string audio_encoder_name =
 					"multi_output_audio_" + sessionId.left(8).toStdString() + "_" + it->name;
 				auto aenc = obs_audio_encoder_create(aenc_name, audio_encoder_name.c_str(), aes_apply,
-								     obs_data_get_int(it->settings, "audio_track"), nullptr);
+								     (size_t)audioMixerIndex, nullptr);
 				obs_data_release(aes_apply);
 				if (aenc) {
 					obs_encoder_set_audio(aenc, obs_get_audio());
