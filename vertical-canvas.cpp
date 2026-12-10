@@ -1241,7 +1241,7 @@ void CanvasDock::CheckReplayBuffer(bool start)
 
 void CanvasDock::CreateScenesRow()
 {
-	const auto sceneRow = new QHBoxLayout(this);
+	const auto sceneRow = new QHBoxLayout();
 	scenesCombo = new QComboBox;
 	connect(scenesCombo, &QComboBox::currentTextChanged, [this]() { SwitchScene(scenesCombo->currentText()); });
 	sceneRow->addWidget(scenesCombo, 1);
@@ -1557,7 +1557,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	workspace->setSizes({800, 320});
 	mainLayout->addWidget(workspace, 1);
 
-	auto buttonRow = new QHBoxLayout(this);
+	auto buttonRow = new QHBoxLayout();
 	buttonRow->setContentsMargins(0, 0, 0, 0);
 
 	auto streamButtonGroup = new QWidget();
@@ -8287,86 +8287,24 @@ void CanvasDock::FinishLoading()
 	if (!first_time) {
 		return;
 	}
-	if (action && !action->isChecked()) {
-		action->trigger();
-	}
-	auto canvasDock = (QDockWidget *)this->parentWidget();
-	if (!canvasDock) {
+
+	// CanvasDock is now a page inside the session QTabWidget. OBS wraps that
+	// tab widget in the single MultiOutputCanvasDock QDockWidget; the page
+	// itself is no longer a QDockWidget, and its inspectors are embedded tabs.
+	auto dock = sessionTabs ? qobject_cast<QDockWidget *>(sessionTabs->parentWidget()) : nullptr;
+	if (!dock) {
+		multi_output_log(LOG_WARNING,
+				 "[Multi-Output Canvas] Could not resolve the production manager dock after frontend loading");
 		return;
 	}
-	auto main = ((QMainWindow *)canvasDock->parentWidget());
+
+	auto main = qobject_cast<QMainWindow *>(dock->parentWidget());
 	if (main) {
-		main->addDockWidget(Qt::RightDockWidgetArea, canvasDock);
-	}
-	canvasDock->setFloating(false);
-	canvasDock->show();
-
-	if (scenesDockAction && !scenesDockAction->isChecked()) {
-		scenesDockAction->trigger();
-	}
-	auto dock = (QDockWidget *)(scenesDock->parentWidget());
-	if (!dock || !main) {
-		return;
-	}
-	auto sd = main->findChild<QDockWidget *>(QStringLiteral("scenesDock"));
-	if (sd) {
-		auto area = main->dockWidgetArea(sd);
-
-		if (area == Qt::NoDockWidgetArea) {
-			main->addDockWidget(Qt::RightDockWidgetArea, dock);
-			main->splitDockWidget(canvasDock, dock, Qt::Horizontal);
-		} else {
-			main->addDockWidget(area, dock);
-			main->splitDockWidget(sd, dock, Qt::Vertical);
-		}
-	} else {
 		main->addDockWidget(Qt::RightDockWidgetArea, dock);
-		main->splitDockWidget(canvasDock, dock, Qt::Horizontal);
 	}
 	dock->setFloating(false);
 	dock->show();
-
-	dock = (QDockWidget *)(sourcesDock->parentWidget());
-	if (sourcesDockAction && !sourcesDockAction->isChecked()) {
-		sourcesDockAction->trigger();
-	}
-	sd = main->findChild<QDockWidget *>(QStringLiteral("sourcesDock"));
-	if (sd) {
-		auto area = main->dockWidgetArea(sd);
-		if (area == Qt::NoDockWidgetArea) {
-			main->addDockWidget(Qt::RightDockWidgetArea, dock);
-			main->splitDockWidget(canvasDock, dock, Qt::Horizontal);
-		} else {
-			main->addDockWidget(area, dock);
-			main->splitDockWidget(sd, dock, Qt::Vertical);
-		}
-	} else {
-		main->addDockWidget(Qt::RightDockWidgetArea, dock);
-		main->splitDockWidget(canvasDock, dock, Qt::Horizontal);
-	}
-	dock->setFloating(false);
-	dock->show();
-
-	dock = (QDockWidget *)(transitionsDock->parentWidget());
-	if (transitionsDockAction && !transitionsDockAction->isChecked()) {
-		transitionsDockAction->trigger();
-	}
-	sd = main->findChild<QDockWidget *>(QStringLiteral("transitionsDock"));
-	if (sd) {
-		auto area = main->dockWidgetArea(sd);
-		if (area == Qt::NoDockWidgetArea) {
-			main->addDockWidget(Qt::RightDockWidgetArea, dock);
-			main->splitDockWidget(canvasDock, dock, Qt::Horizontal);
-		} else {
-			main->addDockWidget(area, dock);
-			main->splitDockWidget(sd, dock, Qt::Vertical);
-		}
-	} else {
-		main->addDockWidget(Qt::RightDockWidgetArea, dock);
-		main->splitDockWidget(canvasDock, dock, Qt::Horizontal);
-	}
-	dock->setFloating(false);
-	dock->show();
+	sessionTabs->show();
 	save_canvas();
 }
 
