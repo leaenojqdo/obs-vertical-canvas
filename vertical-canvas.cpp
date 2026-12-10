@@ -3383,19 +3383,13 @@ bool CanvasDock::GetSourceRelativeXY(int mouseX, int mouseY, int &relX, int &rel
 	int mouseXscaled = (int)roundf((float)mouseX * pixelRatio);
 	int mouseYscaled = (int)roundf((float)mouseY * pixelRatio);
 
-	QSize size = preview->size() * preview->devicePixelRatioF();
+	const float pixelRatio = float(preview->devicePixelRatioF());
+	const QSize size = GetPixelSize(preview);
+	const uint32_t sourceCX = std::max<uint32_t>(1, canvas_width);
+	const uint32_t sourceCY = std::max<uint32_t>(1, canvas_height);
 
-	obs_source_t *s = obs_weak_source_get_source(source);
-	uint32_t sourceCX = s ? obs_source_get_width(s) : 1;
-	if (sourceCX <= 0) {
-		sourceCX = 1;
-	}
-	uint32_t sourceCY = s ? obs_source_get_height(s) : 1;
-	if (sourceCY <= 0) {
-		sourceCY = 1;
-	}
-
-	obs_source_release(s);
+	mouseX = int(std::round(float(mouseX) * pixelRatio));
+	mouseY = int(std::round(float(mouseY) * pixelRatio));
 
 	int x, y;
 	float scale;
