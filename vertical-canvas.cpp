@@ -8620,32 +8620,63 @@ obs_source_t *CanvasDock::GetTransition(const char *transition_name)
 	return nullptr;
 }
 
-bool CanvasDock::SwapTransition(obs_source_t *newTransition)
+bool CanvasDock::SwapTransition(obs_source_t *transitionTemplate)
 {
-	if (!newTransition || obs_weak_source_references_source(source, newTransition)) {
+	if (!transitionTemplate) {
+		return false;
+	}
+
+	obs_source_t *oldTransition = obs_weak_source_get_source(source);
+	const QString templateName = QString::fromUtf8(obs_source_get_name(transitionTemplate));
+	if (oldTransition && obs_source_get_type(oldTransition) == OBS_SOURCE_TYPE_TRANSITION &&
+	    currentTransitionName == templateName) {
+		obs_source_release(oldTransition);
+		return false;
+	}
+
+	// Frontend transitions are global OBS sources. Reusing one directly makes
+	// its audio mixer mask shared by every production. Give each session a
+	// private transition instance so its audio/video state can be isolated.
+	const QString privateName =
+		QStringLiteral("Multi-Output %1 - %2").arg(sessionId.left(8), templateName);
+	const QByteArray privateNameUtf8 = privateName.toUtf8();
+	obs_source_t *newTransition =
+		obs_source_duplicate(transitionTemplate, privateNameUtf8.constData(), true);
+	if (!newTransition || is_reserved_global_audio_source(newTransition)) {
+		if (newTransition) {
+			obs_source_release(newTransition);
+		}
+		if (oldTransition) {
+			obs_source_release(oldTransition);
+		}
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Could not create a private transition '%s' for session %s; refusing to share a global transition",
+				 templateName.toUtf8().constData(), sessionId.toUtf8().constData());
 		return false;
 	}
 
 	obs_transition_set_size(newTransition, canvas_width, canvas_height);
-
-	obs_source_t *oldTransition = obs_weak_source_get_source(source);
 	if (!oldTransition || obs_source_get_type(oldTransition) != OBS_SOURCE_TYPE_TRANSITION) {
 		if (oldTransition) {
 			obs_transition_set(newTransition, oldTransition);
 			obs_source_release(oldTransition);
+			oldTransition = nullptr;
 		}
 		obs_weak_source_release(source);
 		source = obs_source_get_weak_source(newTransition);
 		if (canvas) {
 			obs_canvas_set_channel(canvas, 0, newTransition);
 		}
+		obs_source_inc_showing(newTransition);
+		obs_source_inc_active(newTransition);
+		currentTransitionName = templateName;
 		if (audioMixerIndex > 0) {
 			ApplySessionAudioMixers();
 		}
-		obs_source_inc_showing(newTransition);
-		obs_source_inc_active(newTransition);
+		obs_source_release(newTransition);
 		return true;
 	}
+
 	signal_handler_t *handler = obs_source_get_signal_handler(oldTransition);
 	signal_handler_disconnect(handler, "transition_stop", transition_override_stop, this);
 	obs_source_inc_showing(newTransition);
@@ -8656,16 +8687,17 @@ bool CanvasDock::SwapTransition(obs_source_t *newTransition)
 	if (canvas) {
 		obs_canvas_set_channel(canvas, 0, newTransition);
 	}
-	if (audioMixerIndex > 0) {
-		ApplySessionAudioMixers();
-	}
 	obs_transition_swap_end(newTransition, oldTransition);
 	obs_source_dec_showing(oldTransition);
 	obs_source_dec_active(oldTransition);
 	obs_source_release(oldTransition);
+	currentTransitionName = templateName;
+	if (audioMixerIndex > 0) {
+		ApplySessionAudioMixers();
+	}
+	obs_source_release(newTransition);
 	return true;
 }
-
 void CanvasDock::source_rename(void *data, calldata_t *calldata)
 {
 	const auto d = static_cast<CanvasDock *>(data);
