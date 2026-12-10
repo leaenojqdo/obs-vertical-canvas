@@ -1,28 +1,21 @@
-# Vertical Canvas for OBS Studio
+# Multi-Output Canvas
 
-Plugin for [OBS Studio](https://github.com/obsproject/obs-studio) to add vertical canvas by [![Aitum logo](media/aitum.png) Aitum](https://aitum.tv)
+An experimental community fork of [Aitum Vertical Canvas](https://github.com/Aitum/obs-vertical-canvas), evolving its additional-canvas workflow into a multi-output production manager for OBS Studio.
 
-# Support
+## Project direction
 
-Currently supported distributions can be found at:
+- One OBS dock with production tabs.
+- Independent canvas, scene composition, output settings, and lifecycle per production.
+- Recording, streaming, and virtual-camera workflows per session.
+- Explicit source sharing and safe asynchronous session teardown.
+- Linux-first development and testing.
 
-* Aitum Website: https://aitum.tv/vertical
-* GitHub: https://github.com/Aitum/obs-vertical-canvas
-* Flatpak: https://github.com/flathub/com.obsproject.Studio.Plugin.VerticalCanvas
+This fork is experimental. The current branch contains session-identity groundwork; the single-dock tab manager and safe concurrent-output lifecycle are still under development.
 
-For support, please see our troubleshooter: https://l.aitum.tv/vh
+## Build
 
-If this does not solve your issue, please use the relevant channel on our [Discord server](https://aitum.tv/discord).
+See the upstream CMake build workflow and the `Feature Linux Build` GitHub Actions workflow for the current Linux development build.
 
-# Build
-- In-tree build
-    - Build OBS Studio: https://obsproject.com/wiki/Install-Instructions
-    - Check out this repository to UI/frontend-plugins/vertical-canvas
-    - Add `add_subdirectory(vertical-canvas)` to UI/frontend-plugins/CMakeLists.txt
-    - Rebuild OBS Studio
-- Stand-alone build
-    - Verify that you have development files for OBS
-    - Check out this repository and run `cmake -S . -B build -DBUILD_OUT_OF_TREE=On && cmake --build build`
+## Attribution and license
 
-# Translations
-Please read [Translations](TRANSLATIONS.md)
+This project is derived from Aitum Vertical Canvas and retains its GPL-2.0 license and upstream attribution. See [LICENSE](LICENSE).
