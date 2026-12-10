@@ -6839,6 +6839,9 @@ void CanvasDock::StreamButtonMultiMenu(QMenu *menu)
 
 void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 {
+	if (closingForRemoval || it == streamOutputs.end()) {
+		return;
+	}
 	CreateStreamOutput(it);
 	const bool started_video = StartVideo();
 	if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
