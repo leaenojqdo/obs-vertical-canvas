@@ -207,6 +207,7 @@ private:
 	bool recordingMatchMain;
 	bool startReplay;
 	bool replayAlwaysOn;
+	bool closingForRemoval = false;
 	uint32_t replayDuration;
 	std::string replayPath;
 	std::string replayFilename;
@@ -461,6 +462,9 @@ public:
 	void ClearScenes();
 	void StartChangingSceneCollection() { switching = true; }
 	void StopOutputs();
+	void RequestStopForClose();
+	bool HasActiveOutputs() const;
+	bool IsClosingForRemoval() const { return closingForRemoval; }
 	void LoadScenes();
 	void LogScenes();
 	void FinishLoading();
