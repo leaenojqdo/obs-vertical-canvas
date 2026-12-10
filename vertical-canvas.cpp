@@ -190,6 +190,16 @@ static void set_global_audio_mixer_reservations(uint32_t reservedMask)
 		// Existing public sources and sources created after this point are both
 		// covered. Private/session-canvas sources are deliberately not enumerated.
 		obs_enum_sources(enumerate_global_audio_sources, nullptr);
+		obs_enum_scenes(enumerate_global_audio_sources, nullptr);
+
+		// Transitions are neither input sources nor scenes, but they can be
+		// roots of the main OBS audio tree and therefore must also be reserved.
+		obs_frontend_source_list transitions = {};
+		obs_frontend_get_transitions(&transitions);
+		for (size_t i = 0; i < transitions.sources.num; ++i) {
+			register_global_audio_source(transitions.sources.array[i]);
+		}
+		obs_frontend_source_list_free(&transitions);
 	}
 
 	std::lock_guard<std::mutex> lock(globalAudioMixerMutex);
