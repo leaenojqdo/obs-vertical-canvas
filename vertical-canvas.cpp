@@ -187,6 +187,15 @@ void frontend_event(obs_frontend_event event, void *private_data)
 		for (const auto &it : canvas_docks) {
 			it->LoadScenes();
 			it->LogScenes();
+		}
+		// OBS loads the selected scene collection after module post-load. Start
+		// the active session only now, so its canvas is not created before OBS
+		// clears and restores the collection's canvases.
+		auto activeDock = sessionTabs ? qobject_cast<CanvasDock *>(sessionTabs->currentWidget()) : nullptr;
+		for (const auto &it : canvas_docks) {
+			it->SetSessionVisible(it == activeDock);
+		}
+		for (const auto &it : canvas_docks) {
 			it->FinishLoading();
 		}
 		if (!canvas_docks.empty()) {
@@ -988,11 +997,6 @@ void obs_module_post_load(void)
 		}
 	}
 	obs_data_array_release(canvas);
-
-	auto activeDock = qobject_cast<CanvasDock *>(sessionTabs->currentWidget());
-	for (const auto &dock : canvas_docks) {
-		dock->SetSessionVisible(dock == activeDock);
-	}
 
 	auto addButton = new QToolButton(sessionTabs);
 	addButton->setText("+");
@@ -5605,7 +5609,24 @@ bool CanvasDock::EnsureCanvas()
 	if (canvas) {
 		obs_canvas_release(canvas);
 	}
-	canvas = existingCanvas ? existingCanvas : obs_frontend_add_canvas(canvasName.toUtf8().constData(), nullptr, PROGRAM);
+	if (existingCanvas) {
+		canvas = existingCanvas;
+	} else {
+		// OBS 32.x may refuse obs_canvas_reset_video() once another canvas is
+		// active. Supplying the video info at creation time initializes the
+		// production mix without resetting the running main canvas.
+		obs_video_info ovi = {};
+		if (!obs_get_video_info(&ovi)) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Main OBS video is not ready; cannot create canvas for session %s",
+					 sessionId.toUtf8().constData());
+			return false;
+		}
+		ovi.base_width = canvas_width;
+		ovi.base_height = canvas_height;
+		ovi.output_width = canvas_width;
+		ovi.output_height = canvas_height;
+		canvas = obs_frontend_add_canvas(canvasName.toUtf8().constData(), &ovi, PROGRAM);
+	}
 	if (!canvas) {
 		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to create or recover canvas for session %s",
 		     sessionId.toUtf8().constData());
@@ -5639,13 +5660,23 @@ bool CanvasDock::StartVideo()
 	if (obs_canvas_has_video(canvas)) {
 		return true;
 	}
-	obs_video_info ovi;
-	obs_get_video_info(&ovi);
+	obs_video_info ovi = {};
+	if (!obs_get_video_info(&ovi)) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Main OBS video is not ready; cannot initialize canvas for session %s",
+				 sessionId.toUtf8().constData());
+		return false;
+	}
 	ovi.base_width = canvas_width;
 	ovi.base_height = canvas_height;
 	ovi.output_width = canvas_width;
 	ovi.output_height = canvas_height;
-	return obs_canvas_reset_video(canvas, &ovi);
+	if (!obs_canvas_reset_video(canvas, &ovi)) {
+		multi_output_log(LOG_WARNING,
+				 "[Multi-Output Canvas] OBS refused to reset the video mix for session %s while another video mix may be active",
+				 sessionId.toUtf8().constData());
+		return false;
+	}
+	return true;
 }
 
 void CanvasDock::virtual_cam_output_start(void *data, calldata_t *calldata)
@@ -7745,6 +7776,10 @@ void CanvasDock::SetSessionVisible(bool visible)
 	if (sessionVisible && !preview_disabled) {
 		const bool videoReady = StartVideo();
 		obs_display_set_enabled(preview->GetDisplay(), videoReady);
+		if (videoReady) {
+			multi_output_log(LOG_INFO, "[Multi-Output Canvas] Preview video ready for session %s",
+					 sessionId.toUtf8().constData());
+		}
 		return;
 	}
 	obs_display_set_enabled(preview->GetDisplay(), false);
