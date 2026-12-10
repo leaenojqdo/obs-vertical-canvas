@@ -14,7 +14,7 @@ This fork is experimental. The initial single-dock production tab manager and as
 
 ## Build
 
-See the upstream CMake build workflow and the `Feature Linux Build` GitHub Actions workflow for the current Linux development build.
+See [docs/TESTING.md](docs/TESTING.md) for the current OBS smoke-test checklist. The `Feature Linux Build` GitHub Actions workflow produces an experimental Linux package.
 
 ## Attribution and license
 
