@@ -7445,7 +7445,7 @@ void CanvasDock::StartStream()
 		}
 	}
 	if (!success && started_video) {
-		obs_canvas_set_channel(canvas, 0, nullptr);
+		DestroyVideo();
 	}
 }
 
