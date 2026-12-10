@@ -1324,6 +1324,7 @@ void obs_module_post_load(void)
 	const auto title = QString::fromUtf8(obs_module_text("Vertical"));
 	if (!obs_frontend_add_dock_by_id("MultiOutputCanvasDock", title.toUtf8().constData(), sessionTabs)) {
 		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to register the production manager dock");
+		set_global_audio_mixer_reservations(0);
 		delete sessionTabs;
 		sessionTabs = nullptr;
 		canvas_docks.clear();
