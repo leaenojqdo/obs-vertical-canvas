@@ -19,7 +19,8 @@ If OBS or the plugin fails, preserve the newest plugin log and the matching OBS 
 ## Current safety limitations
 
 - Per-session virtual camera is intentionally disabled. The plugin does not call OBS's frontend-global virtual-camera output.
-- Recording/replay/stream encoders are session-owned and no longer require toggling OBS's main recording or replay outputs to discover encoders. Audio input still comes from OBS's global program mix; independent audio buses are not implemented.
+- Recording/replay/stream encoders are session-owned and no longer require toggling OBS's main recording or replay outputs to discover encoders.
+- The experimental audio-routing implementation now reserves one of OBS's six libobs audio mixer buses per session and routes the session's canvas sources to that bus. Record/stream encoders select only that bus. More than six simultaneous sessions can still display video, but sessions without an available mixer must not be expected to record audio. This first pass does not yet include a per-session monitor/mute/volume UI; monitoring must remain disabled until that is implemented and tested.
 - New sources are created privately per session. Existing sources are duplicated where possible; if OBS marks one as non-duplicable, the plugin refuses to add it rather than sharing mutable state.
 - Closing a production keeps it alive if outputs remain active. After 30 seconds, the tab logs a timeout and remains retained while shutdown is retried; it is never force-destroyed just to make the tab disappear.
 - Removing an active stream from its settings requests a stop but defers releasing its output/service. Stop it and apply the settings again to complete removal.
@@ -62,7 +63,9 @@ If OBS or the plugin fails, preserve the newest plugin log and the matching OBS 
 ## Not yet validated
 
 - Multiple simultaneous recordings/streams under sustained load.
-- Truly independent audio mixes. Some audio paths still use OBS-global audio resources.
+- Whether every source type, nested scene, group, and duplicated PipeWire capture is correctly assigned to its session mixer.
+- Whether the selected output file contains only its session's audio bus; this needs a two-source/two-session playback test.
+- Per-session monitoring, mixer meters, mute and volume controls. The current build deliberately does not enable monitoring automatically.
 - Device-specific source duplication behavior and filters/properties on duplicated sources.
 - Recovery from a driver/device failure or an output that never completes shutdown.
 
