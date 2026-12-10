@@ -1183,6 +1183,10 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		sessionId = QUuid::createUuid().toString(QUuid::WithoutBraces);
 	}
 	canvasName = QStringLiteral("Multi Output Canvas %1").arg(sessionId);
+	sessionName = QString::fromUtf8(obs_data_get_string(settings, "session_name"));
+	if (sessionName.trimmed().isEmpty()) {
+		sessionName = QString::fromUtf8(obs_module_text("DefaultSessionName")).arg(canvas_docks.size() + 1);
+	}
 	partnerBlockTime = (time_t)obs_data_get_int(settings, "partner_block");
 	canvas_width = (uint32_t)obs_data_get_int(settings, "width");
 	if ((canvas_width & 1) == 1) {
@@ -7363,6 +7367,7 @@ obs_data_t *CanvasDock::SaveSettings()
 {
 	auto save_data = obs_data_create();
 	obs_data_set_string(save_data, "session_id", sessionId.toUtf8().constData());
+	obs_data_set_string(save_data, "session_name", sessionName.toUtf8().constData());
 	if (!currentSceneName.isEmpty()) {
 		auto cs = currentSceneName.toUtf8();
 		obs_data_set_string(save_data, "current_scene", cs.constData());
