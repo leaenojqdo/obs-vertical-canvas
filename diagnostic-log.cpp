@@ -1,5 +1,7 @@
 #include "diagnostic-log.hpp"
 
+#include <obs-module.h>
+
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
