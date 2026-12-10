@@ -453,6 +453,7 @@ void frontend_event(obs_frontend_event event, void *private_data)
 			signal_handler_connect(sh, "transition_start", transition_start, nullptr);
 		}
 		obs_frontend_source_list_free(&transitions);
+		update_global_audio_mixer_reservations();
 		for (const auto &it : canvas_docks) {
 			it->LoadScenes();
 			it->LogScenes();
@@ -471,6 +472,7 @@ void frontend_event(obs_frontend_event event, void *private_data)
 			signal_handler_connect(sh, "transition_start", transition_start, nullptr);
 		}
 		obs_frontend_source_list_free(&transitions);
+		update_global_audio_mixer_reservations();
 		for (const auto &it : canvas_docks) {
 			it->LoadScenes();
 			it->LogScenes();
