@@ -54,6 +54,14 @@ QString createLogPath()
 		}
 	}
 
+	// Retain only the ten newest logs created by this plugin.
+	QDir logDirectory(directory);
+	const QFileInfoList previousLogs =
+		logDirectory.entryInfoList(QStringList() << "multi-output-canvas-*.log*", QDir::Files, QDir::Time);
+	for (int i = 10; i < previousLogs.size(); ++i) {
+		QFile::remove(previousLogs.at(i).absoluteFilePath());
+	}
+
 	const QString stamp = QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss");
 	const auto pid = QCoreApplication::applicationPid();
 	return QDir(directory).filePath(QString("multi-output-canvas-%1-%2.log").arg(stamp).arg(pid));
@@ -105,6 +113,7 @@ void multi_output_log(int log_level, const char *format, ...)
 		     logFilePath.toUtf8().constData(), file.errorString().toUtf8().constData());
 		return;
 	}
+	file.setPermissions(QFileDevice::ReadOwner | QFileDevice::WriteOwner);
 
 	const QString line = QString("[%1] [%2] %3\n")
 				     .arg(QDateTime::currentDateTime().toString(Qt::ISODateWithMs),
