@@ -81,6 +81,7 @@ inline std::list<CanvasDock *> canvas_docks;
 // the corresponding session mixer is released.
 struct GlobalAudioMixerReservation {
 	obs_weak_source_t *weak = nullptr;
+	std::string uuid;
 	uint32_t desiredMask = 0;
 };
 
@@ -143,6 +144,8 @@ static void register_global_audio_source(obs_source_t *source)
 
 	GlobalAudioMixerReservation entry;
 	entry.weak = obs_source_get_weak_source(source);
+	const char *sourceUuid = obs_source_get_uuid(source);
+	entry.uuid = sourceUuid ? sourceUuid : "";
 	entry.desiredMask = obs_source_get_audio_mixers(source);
 	if (!entry.weak) {
 		return;
@@ -170,12 +173,58 @@ static void global_audio_source_created(void *param, calldata_t *calldata)
 	register_global_audio_source((obs_source_t *)calldata_ptr(calldata, "source"));
 }
 
+static void global_audio_mixer_save_callback(obs_data_t *saveData, bool saving, void *param)
+{
+	UNUSED_PARAMETER(param);
+	if (!saving || !saveData) {
+		return;
+	}
+
+	obs_data_array_t *sources = obs_data_get_array(saveData, "sources");
+	if (!sources) {
+		return;
+	}
+
+	std::unordered_map<std::string, uint32_t> desiredMasks;
+	{
+		std::lock_guard<std::mutex> lock(globalAudioMixerMutex);
+		for (const auto &entry : globalAudioMixerSources) {
+			if (!entry.second.uuid.empty()) {
+				desiredMasks[entry.second.uuid] = entry.second.desiredMask;
+			}
+		}
+	}
+
+	size_t restoredEntries = 0;
+	const size_t count = obs_data_array_count(sources);
+	for (size_t i = 0; i < count; ++i) {
+		obs_data_t *sourceData = obs_data_array_item(sources, i);
+		const char *uuid = obs_data_get_string(sourceData, "uuid");
+		auto it = desiredMasks.find(uuid ? uuid : "");
+		if (it != desiredMasks.end()) {
+			// The live source remains masked while sessions exist. Only the
+			// serialized scene-collection copy receives the user's original mask.
+			obs_data_set_int(sourceData, "mixers", it->second);
+			restoredEntries++;
+		}
+		obs_data_release(sourceData);
+	}
+	obs_data_array_release(sources);
+
+	if (restoredEntries) {
+		multi_output_log(LOG_DEBUG,
+				 "[Multi-Output Canvas] Preserved original audio mixer assignments for %zu global sources in the scene-collection save",
+				 restoredEntries);
+	}
+}
+
 static void initialize_global_audio_mixer_reservations()
 {
 	if (globalAudioMixerHooksInitialized) {
 		return;
 	}
 	signal_handler_connect(obs_get_signal_handler(), "source_create", global_audio_source_created, nullptr);
+	obs_frontend_add_save_callback(global_audio_mixer_save_callback, nullptr);
 	globalAudioMixerHooksInitialized = true;
 }
 
@@ -255,6 +304,7 @@ static void shutdown_global_audio_mixer_reservations()
 {
 	if (globalAudioMixerHooksInitialized) {
 		signal_handler_disconnect(obs_get_signal_handler(), "source_create", global_audio_source_created, nullptr);
+		obs_frontend_remove_save_callback(global_audio_mixer_save_callback, nullptr);
 		globalAudioMixerHooksInitialized = false;
 	}
 	set_global_audio_mixer_reservations(0);
