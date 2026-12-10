@@ -5404,6 +5404,11 @@ bool CanvasDock::StartVideo()
 		obs_canvas_release(canvas);
 	}
 	canvas = c ? c : obs_frontend_add_canvas(canvasName.toUtf8().constData(), nullptr, PROGRAM);
+	if (!canvas) {
+		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to create or recover canvas for session %s",
+		     sessionId.toUtf8().constData());
+		return false;
+	}
 	auto ph = obs_get_proc_handler();
 	calldata_t cd2 = {0};
 	calldata_set_ptr(&cd2, "canvas", canvas);
