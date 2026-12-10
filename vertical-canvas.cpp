@@ -5927,7 +5927,6 @@ void CanvasDock::StartRecord()
 			return;
 		}
 		if (!recordOutput || strcmp(obs_output_get_id(recordOutput), obs_output_get_id(output)) != 0) {
-			auto old_enc = obs_output_get_video_encoder(recordOutput);
 			obs_output_release(recordOutput);
 
 			recordOutput = obs_output_create(obs_output_get_id(output), "vertical_canvas_record", nullptr, nullptr);
