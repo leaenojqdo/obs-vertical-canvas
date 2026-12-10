@@ -1248,7 +1248,9 @@ static CanvasDock *add_session_tab(obs_data_t *settings = nullptr, bool activate
 	// Mixer 0 (OBS Track 1) remains the main OBS mix. Production sessions
 	// reserve tracks 2..6, which are removed temporarily from global sources.
 	int mixerIndex = -1;
-	for (int i = 1; i < MAX_AUDIO_MIXES; ++i) {
+	// Allocate from the highest tracks downward. This keeps the common OBS
+	// Track 1/2 paths available to the main output for as long as possible.
+	for (int i = MAX_AUDIO_MIXES - 1; i > 0; --i) {
 		if (!usedMixers[i]) {
 			mixerIndex = i;
 			break;
