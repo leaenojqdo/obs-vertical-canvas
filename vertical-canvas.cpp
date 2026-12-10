@@ -75,6 +75,7 @@ inline std::list<CanvasDock *> canvas_docks;
 // libobs mixer. Scene/group traversal is guarded against duplicate references.
 struct SessionAudioMixerContext {
 	uint32_t mixerMask;
+	size_t routedSources = 0;
 	std::unordered_set<obs_scene_t *> visitedScenes;
 };
 
@@ -88,6 +89,7 @@ static bool apply_session_audio_mixers_to_scene(obs_scene_t *scene, obs_sceneite
 
 	if (obs_source_get_output_flags(source) & OBS_SOURCE_AUDIO) {
 		obs_source_set_audio_mixers(source, context->mixerMask);
+		context->routedSources++;
 	}
 
 	obs_scene_t *nestedScene = nullptr;
@@ -5738,6 +5740,9 @@ bool CanvasDock::StartVideo()
 	if (!EnsureCanvas()) {
 		return false;
 	}
+	// The session mixer is assigned before its canvas is necessarily created.
+	// Route the complete scene tree now, before any output can consume this mix.
+	ApplySessionAudioMixers();
 	auto sceneSource = obs_weak_source_get_source(source);
 	obs_canvas_set_channel(canvas, 0, sceneSource);
 	obs_source_release(sceneSource);
@@ -6261,15 +6266,25 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 		// release the reference returned by obs_audio_encoder_create().
 		obs_encoder_t *encoder = nullptr;
 		bool createdEncoder = false;
+		const QString expectedEncoderName =
+			QStringLiteral("multi_output_audio_%1_%2").arg(sessionId, QString::number(track));
+		auto isSessionEncoder = [&expectedEncoderName, this](obs_encoder_t *candidate) {
+			return candidate && obs_encoder_get_id(candidate) &&
+			       strcmp(obs_encoder_get_id(candidate), "ffmpeg_aac") == 0 &&
+			       expectedEncoderName == QString::fromUtf8(obs_encoder_get_name(candidate)) &&
+			       obs_encoder_get_mixer_index(candidate) == (size_t)audioMixerIndex;
+		};
 		if (replayOutput) {
-			encoder = obs_output_get_audio_encoder(replayOutput, idx);
+			auto candidate = obs_output_get_audio_encoder(replayOutput, idx);
+			if (isSessionEncoder(candidate)) {
+				encoder = candidate;
+			}
 		}
 		if (!encoder && recordOutput && recordOutput != output) {
-			encoder = obs_output_get_audio_encoder(recordOutput, idx);
-		}
-
-		if (encoder && strcmp(obs_encoder_get_id(encoder), "ffmpeg_aac") != 0) {
-			encoder = nullptr;
+			auto candidate = obs_output_get_audio_encoder(recordOutput, idx);
+			if (isSessionEncoder(candidate)) {
+				encoder = candidate;
+			}
 		}
 
 		if (!encoder) {
@@ -6981,6 +6996,11 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 	if (closingForRemoval || it == streamOutputs.end()) {
 		return;
 	}
+	if (audioMixerIndex < 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start stream '%s' in session %s: no isolated audio mixer is assigned",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
 	if (it->output && obs_output_active(it->output)) {
 		multi_output_log(LOG_WARNING, "[Multi-Output Canvas] Ignoring duplicate start request for active stream '%s' in session %s",
 				 it->name.c_str(), sessionId.toUtf8().constData());
@@ -7091,11 +7111,13 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 			std::string audio_encoder_name =
 				"multi_output_audio_" + sessionId.left(8).toStdString() + "_" + it->name;
 			auto aenc = obs_audio_encoder_create(aenc_name, audio_encoder_name.c_str(), s,
-							     obs_data_get_int(it->settings, "audio_track"), nullptr);
+							     (size_t)audioMixerIndex, nullptr);
 			obs_data_release(s);
 			if (aenc) {
 				obs_encoder_set_audio(aenc, obs_get_audio());
 				obs_output_set_audio_encoder(it->output, aenc, 0);
+				// The output retains its own reference; release the create reference.
+				obs_encoder_release(aenc);
 			}
 		}
 	} else {
@@ -7317,15 +7339,15 @@ obs_encoder_t *CanvasDock::GetStreamAudioEncoder()
 	}
 	mix_idx = (size_t)audioMixerIndex;
 	obs_encoder_t *audio_encoder = nullptr;
+	const QString expectedEncoderName = QStringLiteral("multi_output_stream_audio_%1").arg(sessionId);
 	for (auto it = streamOutputs.begin(); it != streamOutputs.end(); ++it) {
-		if (!audio_encoder) {
-			if (it->output) {
-				audio_encoder = obs_output_get_audio_encoder(it->output, 0);
-			}
+		if (audio_encoder || !it->output) {
+			continue;
 		}
-		if (audio_encoder) {
-			audio_encoder = obs_encoder_get_ref(audio_encoder);
-			break;
+		auto candidate = obs_output_get_audio_encoder(it->output, 0);
+		if (candidate && expectedEncoderName == QString::fromUtf8(obs_encoder_get_name(candidate)) &&
+		    obs_encoder_get_mixer_index(candidate) == (size_t)audioMixerIndex) {
+			audio_encoder = obs_encoder_get_ref(candidate);
 		}
 	}
 	if (!audio_encoder) {
@@ -7355,6 +7377,11 @@ obs_encoder_t *CanvasDock::GetStreamAudioEncoder()
 void CanvasDock::StartStream()
 {
 	if (closingForRemoval) {
+		return;
+	}
+	if (audioMixerIndex < 0 || audioMixerIndex >= MAX_AUDIO_MIXES) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Refusing to start streams in session %s: no isolated audio mixer is assigned",
+				 sessionId.toUtf8().constData());
 		return;
 	}
 	bool to_start = false;
@@ -7889,6 +7916,10 @@ void CanvasDock::ApplySessionAudioMixers()
 	SessionAudioMixerContext context = {};
 	context.mixerMask = 1u << audioMixerIndex;
 	obs_canvas_enum_scenes(canvas, apply_session_audio_mixers_to_canvas, &context);
+	multi_output_log(LOG_DEBUG,
+			 "[Multi-Output Canvas] Routed %zu audio source references across %zu scenes to mixer %d for session %s",
+			 context.routedSources, context.visitedScenes.size(), audioMixerIndex + 1,
+			 sessionId.toUtf8().constData());
 }
 
 void CanvasDock::SetSessionVisible(bool visible)
