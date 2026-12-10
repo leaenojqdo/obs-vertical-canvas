@@ -952,8 +952,8 @@ static CanvasDock *add_session_tab(obs_data_t *settings = nullptr, bool activate
 	auto dock = new CanvasDock(settings, sessionTabs);
 	bool usedMixers[MAX_AUDIO_MIXES] = {};
 	for (const auto *existing : canvas_docks) {
-		if (existing && existing->audioMixerIndex >= 0 && existing->audioMixerIndex < MAX_AUDIO_MIXES) {
-			usedMixers[existing->audioMixerIndex] = true;
+		if (existing && existing->GetAudioMixerIndex() >= 0 && existing->GetAudioMixerIndex() < MAX_AUDIO_MIXES) {
+			usedMixers[existing->GetAudioMixerIndex()] = true;
 		}
 	}
 	int mixerIndex = -1;
