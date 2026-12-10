@@ -6849,7 +6849,17 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 	if (closingForRemoval || it == streamOutputs.end()) {
 		return;
 	}
+	if (it->output && obs_output_active(it->output)) {
+		multi_output_log(LOG_WARNING, "[Multi-Output Canvas] Ignoring duplicate start request for active stream '%s' in session %s",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
 	CreateStreamOutput(it);
+	if (!it->output) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Cannot start stream '%s' in session %s: output creation failed",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
 	const bool started_video = StartVideo();
 	if (it->settings && obs_data_get_bool(it->settings, "advanced") && obs_get_module("aitum-multistream")) {
 		multi_output_log(LOG_INFO, "[Multi-Output Canvas] Start output '%s' with multistream advanced settings", it->name.c_str());
@@ -6971,6 +6981,21 @@ void CanvasDock::StartStreamOutput(std::vector<StreamServer>::iterator it)
 
 void CanvasDock::CreateStreamOutput(std::vector<StreamServer>::iterator it)
 {
+	if (it == streamOutputs.end()) {
+		return;
+	}
+	if (it->output && obs_output_active(it->output)) {
+		multi_output_log(LOG_WARNING,
+				 "[Multi-Output Canvas] Refusing to recreate active stream '%s' in session %s",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
+	if (!it->service) {
+		multi_output_log(LOG_ERROR,
+				 "[Multi-Output Canvas] Cannot create stream '%s' in session %s: service is unavailable",
+				 it->name.c_str(), sessionId.toUtf8().constData());
+		return;
+	}
 	auto s = obs_data_create();
 	obs_data_set_string(s, "server", it->stream_server.c_str());
 	obs_data_set_string(s, "key", it->stream_key.c_str());
@@ -7019,11 +7044,10 @@ void CanvasDock::CreateStreamOutput(std::vector<StreamServer>::iterator it)
 	}
 	if (!it->output || strcmp(type, obs_output_get_id(it->output)) != 0) {
 		if (it->output) {
-			if (obs_output_active(it->output)) {
-				obs_output_stop(it->output);
-			}
+			// This function refuses to touch active outputs above, so releasing
+			// the old inactive output cannot race its stop callback.
 			obs_output_release(it->output);
-
+			it->output = nullptr;
 		}
 		std::string name = "multi_output_stream_" + sessionId.left(8).toStdString();
 		if (!it->name.empty()) {
@@ -7031,6 +7055,11 @@ void CanvasDock::CreateStreamOutput(std::vector<StreamServer>::iterator it)
 			name += it->name;
 		}
 		it->output = obs_output_create(type, name.c_str(), nullptr, nullptr);
+		if (!it->output) {
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] OBS could not create stream output type '%s' for session %s",
+					 type, sessionId.toUtf8().constData());
+			return;
+		}
 		obs_output_set_service(it->output, it->service);
 	}
 	config_t *config = obs_frontend_get_profile_config();
@@ -7051,6 +7080,9 @@ void CanvasDock::CreateStreamOutput(std::vector<StreamServer>::iterator it)
 		obs_output_set_delay(it->output, useDelay ? delaySec : 0, preserveDelay ? OBS_OUTPUT_DELAY_PRESERVE : 0);
 	}
 
+	if (!it->output) {
+		return;
+	}
 	signal_handler_t *signal = obs_output_get_signal_handler(it->output);
 	signal_handler_disconnect(signal, "start", stream_output_start, this);
 	signal_handler_disconnect(signal, "stop", stream_output_stop, this);
