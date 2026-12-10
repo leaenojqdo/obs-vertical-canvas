@@ -5509,6 +5509,9 @@ void CanvasDock::AddSourceFromAction()
 
 bool CanvasDock::EnsureCanvas()
 {
+	if (canvas && obs_canvas_removed(canvas)) {
+		downstreamKeyerRegistered = false;
+	}
 	obs_canvas_t *existingCanvas = nullptr;
 	obs_frontend_canvas_list cl = {};
 	obs_frontend_get_canvases(&cl);
@@ -5530,14 +5533,18 @@ bool CanvasDock::EnsureCanvas()
 		return false;
 	}
 
-	auto ph = obs_get_proc_handler();
-	calldata_t cd2 = {0};
-	calldata_set_ptr(&cd2, "canvas", canvas);
-	calldata_set_string(&cd2, "canvas_name", canvasName.toUtf8().constData());
-	calldata_set_ptr(&cd2, "get_transitions", (void *)CanvasDock::get_transitions);
-	calldata_set_ptr(&cd2, "get_transitions_data", this);
-	proc_handler_call(ph, "downstream_keyer_add_canvas", &cd2);
-	calldata_free(&cd2);
+	if (!downstreamKeyerRegistered) {
+		auto ph = obs_get_proc_handler();
+		if (ph) {
+			calldata_t cd2 = {0};
+			calldata_set_ptr(&cd2, "canvas", canvas);
+			calldata_set_string(&cd2, "canvas_name", canvasName.toUtf8().constData());
+			calldata_set_ptr(&cd2, "get_transitions", (void *)CanvasDock::get_transitions);
+			calldata_set_ptr(&cd2, "get_transitions_data", this);
+			downstreamKeyerRegistered = proc_handler_call(ph, "downstream_keyer_add_canvas", &cd2);
+			calldata_free(&cd2);
+		}
+	}
 	return true;
 }
 
