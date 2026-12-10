@@ -6,6 +6,9 @@ on:
       - 'feature/**'
     paths-ignore:
       - '**.md'
+concurrency:
+  group: feature-linux-build-${{ github.ref }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
