@@ -7393,8 +7393,9 @@ void CanvasDock::DestroyVideo()
 		}
 	}
 
-	if (obs_output_active(replayOutput) || obs_output_active(recordOutput) ||
-	    (obs_output_active(virtualCamOutput) && multiCanvasVideo == nullptr)) {
+	if ((replayOutput && obs_output_active(replayOutput)) ||
+	    (recordOutput && obs_output_active(recordOutput)) ||
+	    (virtualCamOutput && obs_output_active(virtualCamOutput) && multiCanvasVideo == nullptr)) {
 		return;
 	}
 
@@ -9097,7 +9098,7 @@ void CanvasDock::ProfileChanged()
 		return;
 	}
 
-	bool virtual_cam_active = obs_output_active(virtualCamOutput);
+	bool virtual_cam_active = virtualCamOutput && obs_output_active(virtualCamOutput);
 	if (virtual_cam_active) {
 		StopVirtualCam();
 	}
