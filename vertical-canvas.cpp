@@ -1309,19 +1309,19 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	scenesDock = new CanvasScenesDock(this, parent);
 	scenesDock->SetGridMode(obs_data_get_bool(settings, "grid_mode"));
 
-	const auto scenesName = QStringLiteral("MultiOutputCanvasDockScenes_%1").arg(sessionId).toUtf8();
+	const auto scenesName = GetAuxDockId(QStringLiteral("Scenes")).toUtf8();
 	const auto scenesTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Scenes"));
 	if (!obs_frontend_add_dock_by_id(scenesName.constData(), scenesTitle.toUtf8().constData(), scenesDock)) {
 		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register scenes dock for session %s", sessionId.toUtf8().constData());
 	}
 	sourcesDock = new CanvasSourcesDock(this, parent);
-	const auto sourcesName = QStringLiteral("MultiOutputCanvasDockSources_%1").arg(sessionId).toUtf8();
+	const auto sourcesName = GetAuxDockId(QStringLiteral("Sources")).toUtf8();
 	const auto sourcesTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Sources"));
 	if (!obs_frontend_add_dock_by_id(sourcesName.constData(), sourcesTitle.toUtf8().constData(), sourcesDock)) {
 		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register sources dock for session %s", sessionId.toUtf8().constData());
 	}
 	transitionsDock = new CanvasTransitionsDock(this, parent);
-	const auto transitionsName = QStringLiteral("MultiOutputCanvasDockTransitions_%1").arg(sessionId).toUtf8();
+	const auto transitionsName = GetAuxDockId(QStringLiteral("Transitions")).toUtf8();
 	const auto transitionsTitle = title + " " + QString::fromUtf8(obs_frontend_get_locale_string("Basic.SceneTransitions"));
 	if (!obs_frontend_add_dock_by_id(transitionsName.constData(), transitionsTitle.toUtf8().constData(), transitionsDock)) {
 		blog(LOG_ERROR, "[Multi-Output Canvas] Failed to register transitions dock for session %s", sessionId.toUtf8().constData());
@@ -1825,9 +1825,9 @@ CanvasDock::~CanvasDock()
 
 	// Each session owns three auxiliary OBS docks. Remove their wrappers before
 	// the CanvasDock is destroyed so they cannot outlive their CanvasDock pointer.
-	const auto scenesDockId = QStringLiteral("MultiOutputCanvasDockScenes_%1").arg(sessionId).toUtf8();
-	const auto sourcesDockId = QStringLiteral("MultiOutputCanvasDockSources_%1").arg(sessionId).toUtf8();
-	const auto transitionsDockId = QStringLiteral("MultiOutputCanvasDockTransitions_%1").arg(sessionId).toUtf8();
+	const auto scenesDockId = GetAuxDockId(QStringLiteral("Scenes")).toUtf8();
+	const auto sourcesDockId = GetAuxDockId(QStringLiteral("Sources")).toUtf8();
+	const auto transitionsDockId = GetAuxDockId(QStringLiteral("Transitions")).toUtf8();
 	obs_frontend_remove_dock(scenesDockId.constData());
 	obs_frontend_remove_dock(sourcesDockId.constData());
 	obs_frontend_remove_dock(transitionsDockId.constData());
