@@ -7252,7 +7252,6 @@ void CanvasDock::StartStream()
 				obs_encoder_set_audio(aenc, obs_get_audio());
 				obs_output_set_audio_encoder(it->output, aenc, 0);
 				obs_encoder_release(aenc);
-				obs_encoder_release(aenc);
 			}
 		} else {
 			multi_output_log(LOG_INFO, "[Multi-Output Canvas] Start output '%s'", it->name.c_str());
