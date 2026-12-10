@@ -1336,7 +1336,7 @@ void OBSBasicSettings::SaveSettings()
 		canvasDock->replayPath = replayPath;
 		canvasDock->startReplay = startReplay;
 		if (canvasDock->replayAlwaysOn || startReplay) {
-			if (obs_output_active(canvasDock->replayOutput)) {
+			if (canvasDock->replayOutput && obs_output_active(canvasDock->replayOutput)) {
 				canvasDock->StopReplayBuffer();
 				QTimer::singleShot(500, this, [this] { canvasDock->CheckReplayBuffer(true); });
 			} else {
