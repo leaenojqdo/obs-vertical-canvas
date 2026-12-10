@@ -3841,7 +3841,7 @@ bool CanvasDock::HandleMouseReleaseEvent(QMouseEvent *event)
 				preview_disabled = !preview_disabled;
 				if (preview_disabled) {
 					obs_display_set_enabled(preview->GetDisplay(), false);
-					if (!HasActiveOutputs() && canvas) {
+					if (!HasActiveOutputs() && projectors.empty() && canvas) {
 						DestroyVideo();
 						obs_canvas_set_channel(canvas, 0, nullptr);
 					}
@@ -7412,7 +7412,7 @@ void CanvasDock::DestroyVideo()
 			obs_encoder_set_video(obs_output_get_video_encoder(it->output), nullptr);
 		}
 	}
-	if ((!sessionVisible || preview_disabled || closingForRemoval) && !HasActiveOutputs()) {
+	if ((!sessionVisible || preview_disabled || closingForRemoval) && !HasActiveOutputs() && projectors.empty()) {
 		obs_canvas_set_channel(canvas, 0, nullptr);
 	}
 }
@@ -8699,7 +8699,7 @@ bool CanvasDock::hide_preview_hotkey(void *data, obs_hotkey_pair_id id, obs_hotk
 	}
 	d->preview_disabled = true;
 	obs_display_set_enabled(d->preview->GetDisplay(), false);
-	if (!d->HasActiveOutputs() && d->canvas) {
+	if (!d->HasActiveOutputs() && d->projectors.empty() && d->canvas) {
 		d->DestroyVideo();
 		obs_canvas_set_channel(d->canvas, 0, nullptr);
 	}
