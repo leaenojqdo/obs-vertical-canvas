@@ -42,6 +42,7 @@ If OBS or the plugin fails, preserve the newest plugin log and the matching OBS 
 5. Reorder tabs by dragging them.
 6. Switch between tabs and confirm each page shows its own scenes, sources, transitions, and preview.
 7. Confirm only the selected tab's preview is enabled. A hidden session that is recording or streaming must continue working.
+8. Resize the manager dock repeatedly from narrow to wide and back. The preview and inspector panes should resize after releasing the splitter, without painting over the main OBS panels or freezing the interface.
 
 ## Isolation test
 
@@ -50,6 +51,16 @@ If OBS or the plugin fails, preserve the newest plugin log and the matching OBS 
 3. Switch between them and verify scene changes in one session do not alter the other.
 4. Repeat with different resolutions.
 5. Confirm the original Aitum Vertical dock and its scenes remain available and unaffected.
+
+## Audio and resource test
+
+1. Create two sessions with different audio sources and distinct, continuous test tones.
+2. Record both sessions simultaneously for at least two minutes.
+3. Play each file independently and confirm it contains only its own session's tone. Do not infer isolation from meters or log messages alone.
+4. Confirm the plugin log reports a different mixer number for each session and records the routed source-reference count after canvas creation.
+5. Switch between sessions while recording. Confirm the hidden session continues recording and the selected preview remains responsive.
+6. Stop both outputs and check that idle hidden sessions no longer keep their scene sources active.
+7. Repeat with two PipeWire capture sources only after the basic tone test passes. Watch OBS, Firefox, RAM, and swap separately; a Firefox RDD/content process spike is not by itself proof of a plugin leak.
 
 ## Output and close test
 
