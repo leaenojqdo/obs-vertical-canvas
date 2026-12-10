@@ -40,7 +40,7 @@ jobs:
         with:
           target: x86_64
           config: RelWithDebInfo
-          package: 'false'
+          package: 'true'
 
       - name: Upload Linux build artifacts
         uses: actions/upload-artifact@v4
