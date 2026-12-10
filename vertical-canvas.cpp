@@ -1484,7 +1484,8 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		new QPushButton(QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.PreviewConextMenu.Enable")));
 	connect(enablePreviewButton, &QPushButton::clicked, [this] {
 		preview_disabled = false;
-		obs_display_set_enabled(preview->GetDisplay(), sessionVisible && !closingForRemoval);
+		const bool videoReady = sessionVisible && StartVideo();
+		obs_display_set_enabled(preview->GetDisplay(), videoReady && !closingForRemoval);
 		preview->setVisible(true);
 		previewDisabledWidget->setVisible(false);
 	});
@@ -3838,7 +3839,16 @@ bool CanvasDock::HandleMouseReleaseEvent(QMouseEvent *event)
 		QAction *a =
 			popup.addAction(QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Preview.Disable")), [this] {
 				preview_disabled = !preview_disabled;
-				obs_display_set_enabled(preview->GetDisplay(), sessionVisible && !preview_disabled && !closingForRemoval);
+				if (preview_disabled) {
+					obs_display_set_enabled(preview->GetDisplay(), false);
+					if (!HasActiveOutputs() && canvas) {
+						DestroyVideo();
+						obs_canvas_set_channel(canvas, 0, nullptr);
+					}
+				} else {
+					const bool videoReady = sessionVisible && StartVideo();
+					obs_display_set_enabled(preview->GetDisplay(), videoReady && !closingForRemoval);
+				}
 				preview->setVisible(!preview_disabled);
 				previewDisabledWidget->setVisible(preview_disabled);
 			});
@@ -8661,7 +8671,8 @@ bool CanvasDock::show_preview_hotkey(void *data, obs_hotkey_pair_id id, obs_hotk
 		return false;
 	}
 	d->preview_disabled = false;
-	obs_display_set_enabled(d->preview->GetDisplay(), d->sessionVisible && !d->closingForRemoval);
+	const bool videoReady = d->sessionVisible && d->StartVideo();
+	obs_display_set_enabled(d->preview->GetDisplay(), videoReady && !d->closingForRemoval);
 	d->preview->setVisible(true);
 	d->previewDisabledWidget->setVisible(false);
 
@@ -8681,6 +8692,10 @@ bool CanvasDock::hide_preview_hotkey(void *data, obs_hotkey_pair_id id, obs_hotk
 	}
 	d->preview_disabled = true;
 	obs_display_set_enabled(d->preview->GetDisplay(), false);
+	if (!d->HasActiveOutputs() && d->canvas) {
+		d->DestroyVideo();
+		obs_canvas_set_channel(d->canvas, 0, nullptr);
+	}
 	d->preview->setVisible(false);
 	d->previewDisabledWidget->setVisible(true);
 	return true;
