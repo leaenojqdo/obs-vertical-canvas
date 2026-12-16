@@ -45,6 +45,18 @@ jobs:
           config: RelWithDebInfo
           package: 'true'
 
+      - name: Verify Debian package output
+        run: |
+          set -euo pipefail
+          mapfile -t debs < <(find release -maxdepth 1 -type f -name "*.deb" -print)
+          if [[ ${#debs[@]} -ne 1 ]]; then
+            echo "::error::Expected exactly one Debian package, found ${#debs[@]}"
+            printf '%s\\n' "${debs[@]}"
+            exit 1
+          fi
+          dpkg-deb --info "${debs[0]}"
+          echo "Verified Debian package: ${debs[0]}"
+
       - name: Smoke test OBS startup with packaged plugin
         run: |
           set -euo pipefail
