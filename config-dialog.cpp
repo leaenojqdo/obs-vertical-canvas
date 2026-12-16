@@ -9,6 +9,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QListWidget>
 #include <QPushButton>
 #include <QScrollArea>
@@ -1264,34 +1265,21 @@ void OBSBasicSettings::SaveSettings()
 	}
 
 	const auto res = resolution->currentText();
-	uint32_t width, height;
+	uint32_t width = 0, height = 0;
 	if (sscanf(res.toUtf8().constData(), "%dx%d", &width, &height) == 2 && width > 0 && height > 0 &&
 	    (width != canvasDock->canvas_width || height != canvasDock->canvas_height)) {
-		if (canvasDock->replayOutput && obs_output_active(canvasDock->replayOutput)) {
-			obs_output_stop(canvasDock->replayOutput);
-		}
-
-		multi_output_log(LOG_INFO, "[Vertical Canvas] resolution changed from %dx%d to %dx%d", canvasDock->canvas_width,
-		     canvasDock->canvas_height, width, height);
-
-		canvasDock->canvas_width = width;
-		canvasDock->canvas_height = height;
-		obs_video_info ovi;
-		obs_get_video_info(&ovi);
-		ovi.base_width = width;
-		ovi.base_height = height;
-		ovi.output_width = width;
-		ovi.output_height = height;
-		obs_canvas_reset_video(canvasDock->canvas, &ovi);
-
-		auto t = obs_weak_source_get_source(canvasDock->source);
-		if (obs_source_get_type(t) == OBS_SOURCE_TYPE_TRANSITION) {
-			obs_transition_set_size(t, width, height);
-		}
-		obs_source_release(t);
-
-		canvasDock->LoadScenes();
-		canvasDock->ProfileChanged();
+		// OBS 32.x cannot safely reset a running auxiliary canvas while the main
+		// video mix is active. DestroyVideo() only detaches encoders; it does not
+		// stop the canvas video mix. Never mutate the stored dimensions unless a
+		// real canvas recreation path is available.
+		multi_output_log(LOG_WARNING,
+				 "[Multi-Output Canvas] Ignored runtime resolution change from %dx%d to %dx%d: safe canvas recreation is unavailable",
+				 canvasDock->canvas_width, canvasDock->canvas_height, width, height);
+			QMessageBox::warning(this, QStringLiteral("Multi-Output Canvas"),
+				QStringLiteral("No se puede cambiar la resolución de una producción mientras OBS está usando su canvas.\n\n"
+					       "Se conservó la resolución anterior para evitar que OBS se bloquee. "
+					       "Cierra y vuelve a crear la producción para aplicar otra resolución."));
+		resolution->setCurrentText(QString("%1x%2").arg(canvasDock->canvas_width).arg(canvasDock->canvas_height));
 	}
 	if (virtualCameraMode->currentIndex() >= 0) {
 		canvasDock->virtual_cam_mode = virtualCameraMode->currentIndex();
