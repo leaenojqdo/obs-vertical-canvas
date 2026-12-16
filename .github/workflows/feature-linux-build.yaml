@@ -55,7 +55,8 @@ jobs:
             exit 1
           fi
           dpkg-deb --info "${debs[0]}"
-          if ! dpkg-deb --contents "${debs[0]}" | grep -q 'linux-pipewire-audio.so'; then
+          package_contents="$(dpkg-deb --contents "${debs[0]}")"
+          if ! grep -Fq 'linux-pipewire-audio.so' <<< "$package_contents"; then
             echo "::error::Debian package does not contain the bundled PipeWire application-audio module"
             exit 1
           fi
