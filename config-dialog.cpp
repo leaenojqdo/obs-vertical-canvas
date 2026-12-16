@@ -1268,18 +1268,14 @@ void OBSBasicSettings::SaveSettings()
 	uint32_t width = 0, height = 0;
 	if (sscanf(res.toUtf8().constData(), "%dx%d", &width, &height) == 2 && width > 0 && height > 0 &&
 	    (width != canvasDock->canvas_width || height != canvasDock->canvas_height)) {
-		// OBS 32.x cannot safely reset a running auxiliary canvas while the main
-		// video mix is active. DestroyVideo() only detaches encoders; it does not
-		// stop the canvas video mix. Never mutate the stored dimensions unless a
-		// real canvas recreation path is available.
-		multi_output_log(LOG_WARNING,
-				 "[Multi-Output Canvas] Ignored runtime resolution change from %dx%d to %dx%d: safe canvas recreation is unavailable",
-				 canvasDock->canvas_width, canvasDock->canvas_height, width, height);
+		// OBS 32.2 refuses to reset an auxiliary mix while the main mix is active.
+		// Rebuild only this session's canvas and move its existing scenes instead.
+		if (!canvasDock->RecreateCanvas(width, height)) {
 			QMessageBox::warning(this, QStringLiteral("Multi-Output Canvas"),
-				QStringLiteral("No se puede cambiar la resolución de una producción mientras OBS está usando su canvas.\n\n"
-					       "Se conservó la resolución anterior para evitar que OBS se bloquee. "
-					       "Cierra y vuelve a crear la producción para aplicar otra resolución."));
-		resolution->setCurrentText(QString("%1x%2").arg(canvasDock->canvas_width).arg(canvasDock->canvas_height));
+					     QStringLiteral("No se pudo reconstruir esta producción con la nueva resolución. "
+							    "Se conservó la configuración anterior."));
+			resolution->setCurrentText(QString("%1x%2").arg(canvasDock->canvas_width).arg(canvasDock->canvas_height));
+		}
 	}
 	if (virtualCameraMode->currentIndex() >= 0) {
 		canvasDock->virtual_cam_mode = virtualCameraMode->currentIndex();

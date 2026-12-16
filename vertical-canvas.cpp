@@ -6072,6 +6072,120 @@ bool CanvasDock::EnsureCanvas()
 	return true;
 }
 
+
+bool CanvasDock::RecreateCanvas(uint32_t width, uint32_t height)
+{
+	if (!width || !height || (width & 1u) || (height & 1u)) {
+		multi_output_log(LOG_WARNING, "[Multi-Output Canvas] Rejected invalid canvas dimensions %ux%u", width, height);
+		return false;
+	}
+	if (HasActiveOutputs() || !projectors.empty() ||
+	    (virtualCamOutput && obs_output_active(virtualCamOutput)) || multiCanvasVideo) {
+		multi_output_log(LOG_WARNING,
+				 "[Multi-Output Canvas] Cannot resize session %s while an output, projector, or composite virtual camera is active",
+				 sessionId.toUtf8().constData());
+		return false;
+	}
+	if (!EnsureCanvas()) {
+		return false;
+	}
+
+	obs_video_info ovi = {};
+	if (!obs_get_video_info(&ovi)) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Main OBS video is not ready; cannot resize session %s",
+				 sessionId.toUtf8().constData());
+		return false;
+	}
+	ovi.base_width = width;
+	ovi.base_height = height;
+	ovi.output_width = width;
+	ovi.output_height = height;
+
+	// OBS 32.2 cannot reset an auxiliary canvas while the main video mix is
+	// active. Allocate a replacement mix with the desired dimensions instead.
+	const QString replacementName =
+		canvasName + QStringLiteral(" (resize %1)").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+	const QString retiredName =
+		canvasName + QStringLiteral(" (retired %1)").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
+	obs_canvas_t *replacement = obs_frontend_add_canvas(replacementName.toUtf8().constData(), &ovi, PROGRAM);
+	if (!replacement) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to allocate replacement canvas for session %s",
+				 sessionId.toUtf8().constData());
+		return false;
+	}
+
+	obs_canvas_t *previous = canvas;
+	if (multiCanvasSource) {
+		multi_canvas_source_remove_canvas(obs_obj_get_data(multiCanvasSource), previous);
+	}
+	if (downstreamKeyerRegistered) {
+		auto ph = obs_get_proc_handler();
+		if (ph) {
+			calldata_t removeData = {};
+			calldata_set_string(&removeData, "canvas_name", canvasName.toUtf8().constData());
+			proc_handler_call(ph, "downstream_keyer_remove_canvas", &removeData);
+			calldata_free(&removeData);
+		}
+		downstreamKeyerRegistered = false;
+	}
+
+	// Detach inactive encoders before the previous video mix is destroyed.
+	DestroyVideo();
+
+	// Move existing scenes, preserving their source objects, UUIDs, filters,
+	// scene items, and the weak source references held by this dock.
+	obs_canvas_enum_scenes(previous,
+		[](void *param, obs_source_t *sceneSource) {
+			auto *destination = static_cast<obs_canvas_t *>(param);
+			obs_scene_t *scene = obs_scene_from_source(sceneSource);
+			if (scene) {
+				obs_canvas_move_scene(scene, destination);
+			}
+			return true;
+		},
+		replacement);
+
+	// Release the canonical name before assigning it to the replacement.
+	obs_canvas_set_name(previous, retiredName.toUtf8().constData());
+	obs_canvas_set_name(replacement, canvasName.toUtf8().constData());
+
+	obs_source_t *currentSceneSource = obs_weak_source_get_source(source);
+	if (currentSceneSource) {
+		obs_canvas_set_channel(replacement, 0, currentSceneSource);
+		obs_source_release(currentSceneSource);
+	}
+
+	obs_canvas_remove(previous);
+	obs_canvas_release(previous);
+	canvas = replacement;
+	canvas_width = width;
+	canvas_height = height;
+
+	// Re-register consumers that track canvases by name and object pointer.
+	auto ph = obs_get_proc_handler();
+	if (ph) {
+		calldata_t addData = {};
+		calldata_set_ptr(&addData, "canvas", canvas);
+		calldata_set_string(&addData, "canvas_name", canvasName.toUtf8().constData());
+		calldata_set_ptr(&addData, "get_transitions", (void *)CanvasDock::get_transitions);
+		calldata_set_ptr(&addData, "get_transitions_data", this);
+		downstreamKeyerRegistered = proc_handler_call(ph, "downstream_keyer_add_canvas", &addData);
+		calldata_free(&addData);
+	}
+
+	obs_source_t *transitionSource = obs_weak_source_get_source(source);
+	if (transitionSource) {
+		if (obs_source_get_type(transitionSource) == OBS_SOURCE_TYPE_TRANSITION) {
+			obs_transition_set_size(transitionSource, width, height);
+		}
+		obs_source_release(transitionSource);
+	}
+
+	multi_output_log(LOG_INFO, "[Multi-Output Canvas] Recreated session %s canvas at %ux%u without resetting the main OBS video mix",
+			 sessionId.toUtf8().constData(), width, height);
+	return true;
+}
+
 bool CanvasDock::StartVideo()
 {
 	if (!EnsureCanvas()) {

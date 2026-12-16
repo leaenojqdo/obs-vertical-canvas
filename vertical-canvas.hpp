@@ -334,6 +334,7 @@ private:
 	void AddSourceTypeToMenu(QMenu *popup, const char *source_type, const char *name);
 
 	bool EnsureCanvas();
+	bool RecreateCanvas(uint32_t width, uint32_t height);
 	bool StartVideo();
 	void HandleRecordError(int code, QString last_error);
 
