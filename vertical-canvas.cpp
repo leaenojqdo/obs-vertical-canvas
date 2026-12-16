@@ -73,6 +73,42 @@ OBS_MODULE_USE_DEFAULT_LOCALE("multi-output-canvas", "en-US")
 
 inline std::list<CanvasDock *> canvas_docks;
 
+// Inspect every currently registered OBS output before reserving a production
+// mixer. This protects tracks already assigned to OBS recording/streaming and
+// third-party outputs (including Aitum Multistream) from being masked globally.
+struct OutputMixerUsage {
+	bool used[MAX_AUDIO_MIXES] = {};
+};
+
+static bool collect_output_mixer_usage(void *param, obs_output_t *output)
+{
+	auto *usage = static_cast<OutputMixerUsage *>(param);
+	if (!output || !usage) {
+		return true;
+	}
+
+	if (obs_output_get_flags(output) & OBS_OUTPUT_ENCODED) {
+		for (size_t encoderIndex = 0; encoderIndex < MAX_AUDIO_MIXES; ++encoderIndex) {
+			obs_encoder_t *encoder = obs_output_get_audio_encoder(output, encoderIndex);
+			if (!encoder) {
+				continue;
+			}
+			const size_t mixerIndex = obs_encoder_get_mixer_index(encoder);
+			if (mixerIndex < MAX_AUDIO_MIXES) {
+				usage->used[mixerIndex] = true;
+			}
+		}
+	} else {
+		const uint32_t mixers = (uint32_t)obs_output_get_mixers(output);
+		for (size_t mixerIndex = 0; mixerIndex < MAX_AUDIO_MIXES; ++mixerIndex) {
+			if (mixers & (1u << mixerIndex)) {
+				usage->used[mixerIndex] = true;
+			}
+		}
+	}
+	return true;
+}
+
 // OBS initializes audio-capable sources with all mixer bits enabled (0xFF).
 // Every PROGRAM canvas contributes to the shared libobs audio engine, including
 // the main OBS canvas. Reserve the mixer bits used by production sessions from
@@ -1240,21 +1276,25 @@ static CanvasDock *add_session_tab(obs_data_t *settings = nullptr, bool activate
 	}
 	auto dock = new CanvasDock(settings, sessionTabs);
 	bool usedMixers[MAX_AUDIO_MIXES] = {};
+	OutputMixerUsage outputUsage;
+	obs_enum_outputs(collect_output_mixer_usage, &outputUsage);
 	for (const auto *existing : canvas_docks) {
 		if (existing && existing->GetAudioMixerIndex() >= 0 && existing->GetAudioMixerIndex() < MAX_AUDIO_MIXES) {
 			usedMixers[existing->GetAudioMixerIndex()] = true;
 		}
 	}
-	// Mixer 0 (OBS Track 1) remains the main OBS mix. Production sessions
-	// reserve tracks 2..6, which are removed temporarily from global sources.
+	// Mixer 0 (OBS Track 1) is always reserved for the main OBS mix. Never
+	// reserve a mixer already assigned to a registered OBS or third-party output.
 	int mixerIndex = -1;
-	// Allocate from the highest tracks downward. This keeps the common OBS
-	// Track 1/2 paths available to the main output for as long as possible.
 	for (int i = MAX_AUDIO_MIXES - 1; i > 0; --i) {
-		if (!usedMixers[i]) {
+		if (!usedMixers[i] && !outputUsage.used[i]) {
 			mixerIndex = i;
 			break;
 		}
+	}
+	if (mixerIndex < 0) {
+		multi_output_log(LOG_WARNING,
+				 "[Multi-Output Canvas] No unused OBS audio mixer is available for another production; existing output tracks are left untouched");
 	}
 	dock->SetAudioMixerIndex(mixerIndex);
 	canvas_docks.push_back(dock);
@@ -1313,6 +1353,8 @@ void obs_module_post_load(void)
 	}
 
 	sessionTabs = new QTabWidget(mainWindow);
+	sessionTabs->setMinimumSize(0, 0);
+	sessionTabs->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
 	sessionTabs->setDocumentMode(true);
 	sessionTabs->setMovable(true);
 	sessionTabs->setTabsClosable(true);
@@ -1655,6 +1697,11 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	  preview(new OBSQTDisplay(this)),
 	  eventFilter(BuildEventFilter())
 {
+	// A dock page must be allowed to shrink below its children's preferred
+	// sizes. Otherwise Qt can retain stale minimum geometry when OBS docks resize.
+	setMinimumSize(0, 0);
+	setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Ignored);
+	mainLayout->setSizeConstraint(QLayout::SetNoConstraint);
 	if (!settings) {
 		settings = obs_data_create();
 		obs_data_set_bool(settings, "backtrack", true);
@@ -1908,24 +1955,32 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	// Keep each production's scene/source/transition editors inside its own
 	// workspace instead of registering three extra global OBS docks.
 	auto previewContainer = new QWidget(this);
+	previewContainer->setMinimumSize(0, 0);
+	previewContainer->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
+	preview->setMinimumSize(0, 0);
 	auto previewLayout = new QVBoxLayout(previewContainer);
 	previewLayout->setContentsMargins(0, 0, 0, 0);
 	previewLayout->addWidget(preview, 1);
 	previewLayout->addWidget(previewDisabledWidget, 1);
 
 	auto inspectorTabs = new QTabWidget(this);
+	inspectorTabs->setMinimumSize(0, 0);
+	inspectorTabs->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 	inspectorTabs->addTab(scenesDock, QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Scenes")));
 	inspectorTabs->addTab(sourcesDock, QString::fromUtf8(obs_frontend_get_locale_string("Basic.Main.Sources")));
 	inspectorTabs->addTab(transitionsDock, QString::fromUtf8(obs_frontend_get_locale_string("Basic.SceneTransitions")));
 
 	auto workspace = new QSplitter(Qt::Horizontal, this);
+	workspace->setMinimumSize(0, 0);
+	workspace->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Expanding);
 	workspace->setMinimumWidth(0);
 	previewContainer->setMinimumWidth(0);
 	inspectorTabs->setMinimumWidth(0);
 	workspace->setChildrenCollapsible(true);
-	// Defer the expensive preview/layout resize until the user releases the
-	// splitter handle. This avoids continuous canvas resizes while docking.
-	workspace->setOpaqueResize(false);
+	// Keep child geometry and the OBS display synchronized throughout a dock
+	// resize. Deferred splitter painting left stale preview/panel geometry on
+	// some Qt Wayland dock layouts.
+	workspace->setOpaqueResize(true);
 	workspace->setHandleWidth(6);
 	workspace->addWidget(previewContainer);
 	workspace->addWidget(inspectorTabs);

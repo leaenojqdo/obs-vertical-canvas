@@ -97,3 +97,10 @@ if(BUILD_OUT_OF_TREE)
 else()
 	set_target_properties_obs(${PROJECT_NAME} PROPERTIES FOLDER "plugins/aitum" PREFIX "")
 endif()
+
+# Linux has no built-in OBS per-application audio capture source. Bundle the
+# PipeWire capture module so each production can own a private app-audio source.
+if(OS_LINUX AND BUILD_OUT_OF_TREE)
+	set(LEGACY ON CACHE BOOL "Build PipeWire audio capture for OBS versions below 33" FORCE)
+	add_subdirectory(third_party/obs-pipewire-audio-capture)
+endif()
