@@ -101,22 +101,109 @@ endif()
 # Linux has no built-in OBS per-application audio capture source. Bundle the
 # PipeWire capture module so each production can own a private app-audio source.
 if(OS_LINUX AND BUILD_OUT_OF_TREE)
-	# The upstream capture UI collapses multiple playback nodes into one app entry.
-	# Patch it at configure time to expose per-node stream selections as well.
 	set(PIPEWIRE_CAPTURE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/obs-pipewire-audio-capture")
 	set(PIPEWIRE_CAPTURE_SOURCE "${PIPEWIRE_CAPTURE_DIR}/src/pipewire-audio-capture-app.c")
-	set(PIPEWIRE_CAPTURE_PATCH "${CMAKE_CURRENT_SOURCE_DIR}/patches/pipewire-per-stream-selection.patch")
 	if(EXISTS "${PIPEWIRE_CAPTURE_SOURCE}")
 		file(READ "${PIPEWIRE_CAPTURE_SOURCE}" PIPEWIRE_CAPTURE_CONTENT)
 		if(NOT PIPEWIRE_CAPTURE_CONTENT MATCHES "node-id:")
-			execute_process(
-				COMMAND git apply --whitespace=nowarn "${PIPEWIRE_CAPTURE_PATCH}"
-				WORKING_DIRECTORY "${PIPEWIRE_CAPTURE_DIR}"
-				RESULT_VARIABLE PIPEWIRE_PATCH_RESULT
-				ERROR_VARIABLE PIPEWIRE_PATCH_ERROR)
-			if(NOT PIPEWIRE_PATCH_RESULT EQUAL 0)
-				message(FATAL_ERROR "Could not apply per-stream PipeWire capture patch: ${PIPEWIRE_PATCH_ERROR}")
+			# Exact substitutions are validated against the pinned upstream source.
+			set(PIPEWIRE_OLD_TARGET [=[static bool node_is_targeted(struct obs_pw_audio_capture_app *pwac, struct target_node *node)
+{
+	bool targeted = false;
+	for (size_t i = 0; i < pwac->selections.num && !targeted; i++) {
+		const char *selection = pwac->selections.array[i];
+
+		targeted = (astrcmpi(selection, node->binary) == 0 || astrcmpi(selection, node->app_name) == 0 ||
+			    astrcmpi(selection, node->name) == 0);
+
+		if (!targeted && node->client_id) {
+			struct obs_pw_audio_proxy_list_iter iter;
+			obs_pw_audio_proxy_list_iter_init(&iter, &pwac->clients);
+
+			struct target_client *client;
+			while (obs_pw_audio_proxy_list_iter_next(&iter, (void **)&client)) {
+				if (client->id == node->client_id) {
+					targeted = (astrcmpi(selection, client->binary) == 0 ||
+						    astrcmpi(selection, client->app_name) == 0);
+					break;
+				}
+			}
+		}
+	}
+
+	return targeted ^ pwac->except;
+}]=])
+			set(PIPEWIRE_NEW_TARGET [=[static bool node_is_targeted(struct obs_pw_audio_capture_app *pwac, struct target_node *node)
+{
+	bool targeted = false;
+	for (size_t i = 0; i < pwac->selections.num && !targeted; i++) {
+		const char *selection = pwac->selections.array[i];
+
+		/* node-id selections target one PipeWire playback stream. */
+		if (strncmp(selection, "node-id:", 8) == 0) {
+			char *end = NULL;
+			unsigned long selected_id = strtoul(selection + 8, &end, 10);
+			targeted = end != selection + 8 && *end == '\0' && selected_id == node->id;
+		} else {
+			targeted = (astrcmpi(selection, node->binary) == 0 ||
+				    astrcmpi(selection, node->app_name) == 0 ||
+				    astrcmpi(selection, node->name) == 0);
+
+			if (!targeted && node->client_id) {
+				struct obs_pw_audio_proxy_list_iter iter;
+				obs_pw_audio_proxy_list_iter_init(&iter, &pwac->clients);
+
+				struct target_client *client;
+				while (obs_pw_audio_proxy_list_iter_next(&iter, (void **)&client)) {
+					if (client->id == node->client_id) {
+						targeted = (astrcmpi(selection, client->binary) == 0 ||
+							    astrcmpi(selection, client->app_name) == 0);
+						break;
+					}
+				}
+			}
+		}
+	}
+
+	return targeted ^ pwac->except;
+}]=])
+			set(PIPEWIRE_OLD_LIST [=[		if (!display) {
+			display = node->name;
+		}
+
+		da_push_back(targets, &display);]=])
+			set(PIPEWIRE_NEW_LIST [=[		if (!display) {
+			display = node->name;
+		}
+
+		/* Add this PipeWire stream as a distinct selectable target.
+		 * The node ID is runtime-scoped and may change after stream restart. */
+		struct dstr stream_label;
+		struct dstr stream_value;
+		dstr_init(&stream_label);
+		dstr_init(&stream_value);
+		dstr_printf(&stream_label, "%s — %s [PipeWire %u]", display,
+			    node->name ? node->name : "Audio stream", node->id);
+		dstr_printf(&stream_value, "node-id:%u", node->id);
+		obs_property_list_add_string(list, stream_label.array, stream_value.array);
+		dstr_free(&stream_label);
+		dstr_free(&stream_value);
+
+		da_push_back(targets, &display);]=])
+			string(FIND "${PIPEWIRE_CAPTURE_CONTENT}" "${PIPEWIRE_OLD_TARGET}" PIPEWIRE_TARGET_OFFSET)
+			string(FIND "${PIPEWIRE_CAPTURE_CONTENT}" "${PIPEWIRE_OLD_LIST}" PIPEWIRE_LIST_OFFSET)
+			if(PIPEWIRE_TARGET_OFFSET EQUAL -1 OR PIPEWIRE_LIST_OFFSET EQUAL -1)
+				message(FATAL_ERROR "Pinned PipeWire source changed; refusing an unverified per-stream patch")
 			endif()
+			string(REPLACE "${PIPEWIRE_OLD_TARGET}" "${PIPEWIRE_NEW_TARGET}" PIPEWIRE_CAPTURE_CONTENT "${PIPEWIRE_CAPTURE_CONTENT}")
+			string(REPLACE "${PIPEWIRE_OLD_LIST}" "${PIPEWIRE_NEW_LIST}" PIPEWIRE_CAPTURE_CONTENT "${PIPEWIRE_CAPTURE_CONTENT}")
+			file(WRITE "${PIPEWIRE_CAPTURE_SOURCE}" "${PIPEWIRE_CAPTURE_CONTENT}")
+		endif()
+	endif()
+
+	set(LEGACY ON CACHE BOOL "Build PipeWire audio capture for OBS versions below 33" FORCE)
+	add_subdirectory(third_party/obs-pipewire-audio-capture)
+endif()
 		endif()
 	endif()
 
