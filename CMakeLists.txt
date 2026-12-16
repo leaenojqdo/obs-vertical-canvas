@@ -106,7 +106,6 @@ if(OS_LINUX AND BUILD_OUT_OF_TREE)
 	if(EXISTS "${PIPEWIRE_CAPTURE_SOURCE}")
 		file(READ "${PIPEWIRE_CAPTURE_SOURCE}" PIPEWIRE_CAPTURE_CONTENT)
 		if(NOT PIPEWIRE_CAPTURE_CONTENT MATCHES "node-id:")
-			# Exact substitutions are validated against the pinned upstream source.
 			set(PIPEWIRE_OLD_TARGET [=[static bool node_is_targeted(struct obs_pw_audio_capture_app *pwac, struct target_node *node)
 {
 	bool targeted = false;
@@ -139,7 +138,6 @@ if(OS_LINUX AND BUILD_OUT_OF_TREE)
 	for (size_t i = 0; i < pwac->selections.num && !targeted; i++) {
 		const char *selection = pwac->selections.array[i];
 
-		/* node-id selections target one PipeWire playback stream. */
 		if (strncmp(selection, "node-id:", 8) == 0) {
 			char *end = NULL;
 			unsigned long selected_id = strtoul(selection + 8, &end, 10);
@@ -152,7 +150,6 @@ if(OS_LINUX AND BUILD_OUT_OF_TREE)
 			if (!targeted && node->client_id) {
 				struct obs_pw_audio_proxy_list_iter iter;
 				obs_pw_audio_proxy_list_iter_init(&iter, &pwac->clients);
-
 				struct target_client *client;
 				while (obs_pw_audio_proxy_list_iter_next(&iter, (void **)&client)) {
 					if (client->id == node->client_id) {
@@ -164,7 +161,6 @@ if(OS_LINUX AND BUILD_OUT_OF_TREE)
 			}
 		}
 	}
-
 	return targeted ^ pwac->except;
 }]=])
 			set(PIPEWIRE_OLD_LIST [=[		if (!display) {
@@ -175,9 +171,6 @@ if(OS_LINUX AND BUILD_OUT_OF_TREE)
 			set(PIPEWIRE_NEW_LIST [=[		if (!display) {
 			display = node->name;
 		}
-
-		/* Add this PipeWire stream as a distinct selectable target.
-		 * The node ID is runtime-scoped and may change after stream restart. */
 		struct dstr stream_label;
 		struct dstr stream_value;
 		dstr_init(&stream_label);
@@ -188,25 +181,23 @@ if(OS_LINUX AND BUILD_OUT_OF_TREE)
 		obs_property_list_add_string(list, stream_label.array, stream_value.array);
 		dstr_free(&stream_label);
 		dstr_free(&stream_value);
-
 		da_push_back(targets, &display);]=])
-			string(FIND "${PIPEWIRE_CAPTURE_CONTENT}" "${PIPEWIRE_OLD_TARGET}" PIPEWIRE_TARGET_OFFSET)
-			string(FIND "${PIPEWIRE_CAPTURE_CONTENT}" "${PIPEWIRE_OLD_LIST}" PIPEWIRE_LIST_OFFSET)
-			if(PIPEWIRE_TARGET_OFFSET EQUAL -1 OR PIPEWIRE_LIST_OFFSET EQUAL -1)
-				message(FATAL_ERROR "Pinned PipeWire source changed; refusing an unverified per-stream patch")
-			endif()
+			set(PIPEWIRE_OLD_INCLUDE [=[#include <util/dstr.h>]=])
+			set(PIPEWIRE_NEW_INCLUDE [=[#include <util/dstr.h>
+
+#include <stdlib.h>]=])
+			foreach(required PIPEWIRE_OLD_TARGET PIPEWIRE_OLD_LIST PIPEWIRE_OLD_INCLUDE)
+				string(FIND "${PIPEWIRE_CAPTURE_CONTENT}" "${${required}}" offset)
+				if(offset EQUAL -1)
+					message(FATAL_ERROR "Pinned PipeWire source mismatch at ${required}; refusing patch")
+				endif()
+			endforeach()
 			string(REPLACE "${PIPEWIRE_OLD_TARGET}" "${PIPEWIRE_NEW_TARGET}" PIPEWIRE_CAPTURE_CONTENT "${PIPEWIRE_CAPTURE_CONTENT}")
 			string(REPLACE "${PIPEWIRE_OLD_LIST}" "${PIPEWIRE_NEW_LIST}" PIPEWIRE_CAPTURE_CONTENT "${PIPEWIRE_CAPTURE_CONTENT}")
+			string(REPLACE "${PIPEWIRE_OLD_INCLUDE}" "${PIPEWIRE_NEW_INCLUDE}" PIPEWIRE_CAPTURE_CONTENT "${PIPEWIRE_CAPTURE_CONTENT}")
 			file(WRITE "${PIPEWIRE_CAPTURE_SOURCE}" "${PIPEWIRE_CAPTURE_CONTENT}")
 		endif()
 	endif()
-
-	set(LEGACY ON CACHE BOOL "Build PipeWire audio capture for OBS versions below 33" FORCE)
-	add_subdirectory(third_party/obs-pipewire-audio-capture)
-endif()
-		endif()
-	endif()
-
 	set(LEGACY ON CACHE BOOL "Build PipeWire audio capture for OBS versions below 33" FORCE)
 	add_subdirectory(third_party/obs-pipewire-audio-capture)
 endif()
