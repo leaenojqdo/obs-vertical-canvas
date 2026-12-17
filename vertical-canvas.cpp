@@ -73,6 +73,20 @@ OBS_MODULE_USE_DEFAULT_LOCALE("multi-output-canvas", "en-US")
 
 #define SPACER_LABEL_MARGIN 6.0f
 
+static float audio_peak_db_to_iec_deflection(float db)
+{
+	// obs_volmeter callbacks report dB values, not normalized amplitudes.
+	// Match the IEC 60268-18 scale used by the labels below.
+	if (!(db > -60.0f)) return 0.0f;
+	if (db >= 0.0f) return 1.0f;
+	if (db >= -9.0f) return 0.75f + ((db + 9.0f) / 9.0f) * 0.25f;
+	if (db >= -20.0f) return 0.50f + ((db + 20.0f) / 11.0f) * 0.25f;
+	if (db >= -30.0f) return 0.30f + ((db + 30.0f) / 10.0f) * 0.20f;
+	if (db >= -40.0f) return 0.15f + ((db + 40.0f) / 10.0f) * 0.15f;
+	if (db >= -50.0f) return 0.075f + ((db + 50.0f) / 10.0f) * 0.075f;
+	return 0.025f + ((db + 60.0f) / 10.0f) * 0.05f;
+}
+
 class SessionAudioMeterWidget final : public QWidget {
 public:
 	explicit SessionAudioMeterWidget(QWidget *parent = nullptr) : QWidget(parent)
@@ -89,11 +103,16 @@ public:
 		rightLevel = std::clamp(right, 0.0f, 1.0f);
 		update();
 	}
-	void setStatus(int detected, int attached, bool receiving)
+	void setStatus(int detected, int attached, bool receiving, int sessionSources,
+		       int mixerIndex, bool routingValid, bool encoderReady)
 	{
 		sourceCount = detected;
 		attachedCount = attached;
 		hasRecentAudio = receiving;
+		sessionAudioSourceCount = sessionSources;
+		audioMixerIndex = mixerIndex;
+		audioRoutingValid = routingValid;
+		audioEncoderReady = encoderReady;
 		update();
 	}
 protected:
@@ -120,10 +139,22 @@ protected:
 			status = QStringLiteral("Error conectando medidor (%1/%2)").arg(attachedCount).arg(sourceCount);
 			statusColor = QColor(235,165,55);
 		} else if (!hasRecentAudio) {
-			status = QStringLiteral("Fuente conectada · esperando muestras");
+			status = QStringLiteral("Captura conectada · esperando muestras");
+			statusColor = QColor(235,165,55);
+		} else if (!audioRoutingValid) {
+			status = QStringLiteral("OBS recibe audio · error en ruta al mezclador");
+			statusColor = QColor(220,90,65);
+		} else if (sessionAudioSourceCount == 0) {
+			status = QStringLiteral("Hay señal, pero no se detectan fuentes en la escena");
+			statusColor = QColor(235,165,55);
+		} else if (audioMixerIndex <= 0) {
+			status = QStringLiteral("Audio detectado · sin mezclador de sesión");
+			statusColor = QColor(220,90,65);
+		} else if (!audioEncoderReady) {
+			status = QStringLiteral("Audio en OBS · mezclador %1 · encoder pendiente").arg(audioMixerIndex + 1);
 			statusColor = QColor(235,165,55);
 		} else {
-			status = QStringLiteral("Señal recibida · %1 fuente(s)").arg(sourceCount);
+			status = QStringLiteral("OBS recibe audio · mezclador %1 · encoder listo").arg(audioMixerIndex + 1);
 			statusColor = QColor(75,190,105);
 		}
 		p.setPen(statusColor);
@@ -159,8 +190,8 @@ private:
 		}
 	}
 	float leftLevel=0.0f,rightLevel=0.0f;
-	int sourceCount=0,attachedCount=0;
-	bool hasRecentAudio=false;
+	int sourceCount=0,attachedCount=0,sessionAudioSourceCount=0,audioMixerIndex=-1;
+	bool hasRecentAudio=false,audioRoutingValid=false,audioEncoderReady=false;
 };
 
 struct AudioCaptureMeter {
@@ -6928,6 +6959,7 @@ void CanvasDock::replay_saved(void *data, calldata_t *calldata)
 
 void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 {
+	audioEncoderReady = false;
 	size_t idx = 0;
 	if (!output) {
 		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Cannot configure audio encoders for session %s: output is null",
@@ -7048,6 +7080,9 @@ void CanvasDock::SetRecordAudioEncoders(obs_output_t *output)
 					 "[Multi-Output Canvas] Output audio slot %zu verified on mixer %zu for session %s",
 					 idx, obs_encoder_get_mixer_index(assignedEncoder) + 1,
 					 sessionId.toUtf8().constData());
+			if (idx == 0) {
+				audioEncoderReady = true;
+			}
 		}
 		if (createdEncoder) {
 			obs_encoder_release(encoder);
@@ -8698,6 +8733,7 @@ void CanvasDock::ApplySessionAudioMixers()
 
 	obs_canvas_enum_scenes(canvas, apply_session_audio_mixers_to_canvas, &context);
 	RefreshAudioCaptureMeters();
+	audioSessionSourceCount = static_cast<int>(context.routedSources);
 	audioRoutingValid = context.mismatchedSources == 0;
 	multi_output_log(context.mismatchedSources ? LOG_ERROR : LOG_INFO,
 			 "[Multi-Output Canvas] Audio routing audit: %zu source references across %zu scenes; %zu mask mismatches; %zu shared global sources; mixer %d (mask 0x%02x); session %s",
@@ -8715,8 +8751,8 @@ void CanvasDock::AudioCaptureMeterUpdated(void *param, const float magnitude[MAX
 	auto *entry = static_cast<AudioCaptureMeter *>(param);
 	if (!entry || !entry->dock) return;
 	auto *dock = entry->dock;
-	const float left = std::clamp(peak[0], 0.0f, 1.0f);
-	const float right = entry->channels <= 1 ? left : std::clamp(peak[1], 0.0f, 1.0f);
+	const float left = audio_peak_db_to_iec_deflection(peak[0]);
+	const float right = entry->channels <= 1 ? left : audio_peak_db_to_iec_deflection(peak[1]);
 	auto updatePeak=[](std::atomic<float> &target,float value) {
 		float previous=target.load(std::memory_order_relaxed);
 		while(value>previous && !target.compare_exchange_weak(previous,value,std::memory_order_relaxed)) {}
@@ -8794,7 +8830,8 @@ void CanvasDock::UpdateAudioCaptureMeter()
 	const uint64_t last=audioCaptureLastCallbackNs.load(std::memory_order_relaxed);
 	const bool receiving=last && os_gettime_ns()-last<1000000000ULL;
 	audioCaptureMeter->setLevels(audioCaptureDisplayedPeakLeft,audioCaptureDisplayedPeakRight);
-	audioCaptureMeter->setStatus(audioCaptureSourceCount,static_cast<int>(audioCaptureMeters.size()),receiving);
+	audioCaptureMeter->setStatus(audioCaptureSourceCount, static_cast<int>(audioCaptureMeters.size()), receiving,
+				     audioSessionSourceCount, audioMixerIndex, audioRoutingValid, audioEncoderReady);
 }
 
 void CanvasDock::ClearAudioCaptureMeters()

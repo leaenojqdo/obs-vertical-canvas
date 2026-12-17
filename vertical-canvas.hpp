@@ -105,6 +105,8 @@ private:
 	bool sessionVisible = false;
 	int audioMixerIndex = -1;
 	bool audioRoutingValid = true;
+	bool audioEncoderReady = false;
+	int audioSessionSourceCount = 0;
 	SessionAudioMeterWidget *audioCaptureMeter = nullptr;
 	QTimer audioCaptureMeterTimer;
 	QTimer audioCaptureScanTimer;
