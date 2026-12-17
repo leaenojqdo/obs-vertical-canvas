@@ -1152,7 +1152,8 @@ void OBSBasicSettings::LoadSettings()
 	}
 	resolution->setCurrentText(QString::number(canvasDock->canvas_width) + "x" + QString::number(canvasDock->canvas_height));
 	bool enable = (!canvasDock->recordOutput || !obs_output_active(canvasDock->recordOutput)) &&
-		      (!canvasDock->virtualCamOutput || !obs_output_active(canvasDock->virtualCamOutput));
+		      (!canvasDock->virtualCamOutput || !obs_output_active(canvasDock->virtualCamOutput)) &&
+		      canvasDock->projectors.empty();
 	for (auto it = canvasDock->streamOutputs.begin(); it != canvasDock->streamOutputs.end(); ++it) {
 		if (it->output && obs_output_active(it->output)) {
 			enable = false;

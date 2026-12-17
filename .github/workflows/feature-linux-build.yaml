@@ -81,6 +81,9 @@ jobs:
           chmod 700 "$runtime_dir"
           cd "$smoke_dir"
 
+          obs --version
+          pkg-config --modversion libobs || true
+
           set +e
           timeout --signal=TERM --kill-after=5s 45s xvfb-run -a -s "-screen 0 1280x1024x24 +extension GLX +render -noreset" \
             env XDG_RUNTIME_DIR="$runtime_dir" LIBGL_ALWAYS_SOFTWARE=1 obs --portable --verbose > obs.log 2>&1

@@ -1,13 +1,16 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <obs-frontend-api.h>
 #include <QDockWidget>
 #include <QLabel>
 #include <qlistwidget.h>
 #include <QMovie>
 #include <QPixmap>
+#include <QProgressBar>
 #include <qpushbutton.h>
 #include <QResizeEvent>
 #include <QStackedWidget>
@@ -65,6 +68,7 @@ class CanvasScenesDock;
 class CanvasSourcesDock;
 class CanvasTransitionsDock;
 class OBSProjector;
+struct AudioCaptureMeter;
 
 class StreamServer {
 public:
@@ -101,6 +105,12 @@ private:
 	bool sessionVisible = false;
 	int audioMixerIndex = -1;
 	bool audioRoutingValid = true;
+	QProgressBar *audioCaptureMeter = nullptr;
+	QTimer audioCaptureMeterTimer;
+	QTimer audioCaptureScanTimer;
+	std::unordered_map<obs_source_t *, std::unique_ptr<AudioCaptureMeter>> audioCaptureMeters;
+	std::atomic<float> audioCapturePeak{0.0f};
+	float audioCaptureDisplayedPeak = 0.0f;
 	bool downstreamKeyerRegistered = false;
 	QFrame *previewDisabledWidget;
 	QPushButton *configButton;
@@ -335,6 +345,12 @@ private:
 
 	bool EnsureCanvas();
 	bool RecreateCanvas(uint32_t width, uint32_t height);
+	void RefreshAudioCaptureMeters();
+	void UpdateAudioCaptureMeter();
+	void ClearAudioCaptureMeters();
+	static void AudioCaptureMeterUpdated(void *param, const float magnitude[MAX_AUDIO_CHANNELS],
+					    const float peak[MAX_AUDIO_CHANNELS],
+					    const float input_peak[MAX_AUDIO_CHANNELS]);
 	bool StartVideo();
 	void HandleRecordError(int code, QString last_error);
 

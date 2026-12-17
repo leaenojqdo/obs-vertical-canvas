@@ -3,6 +3,7 @@
 
 
 #include <algorithm>
+#include <atomic>
 #include <list>
 #include <mutex>
 #include <unordered_map>
@@ -70,6 +71,11 @@ OBS_MODULE_USE_DEFAULT_LOCALE("multi-output-canvas", "en-US")
 #define HELPER_ROT_BREAKPONT 45.0f
 
 #define SPACER_LABEL_MARGIN 6.0f
+
+struct AudioCaptureMeter {
+	obs_source_t *source = nullptr;
+	obs_volmeter_t *volmeter = nullptr;
+};
 
 inline std::list<CanvasDock *> canvas_docks;
 
@@ -429,6 +435,55 @@ static bool apply_session_audio_mixers_to_canvas(void *param, obs_source_t *scen
 	obs_scene_t *scene = obs_scene_from_source(sceneSource);
 	if (scene && context->visitedScenes.insert(scene).second) {
 		obs_scene_enum_items(scene, apply_session_audio_mixers_to_scene, context);
+	}
+	return true;
+}
+
+struct AudioCaptureScanContext {
+	std::unordered_set<obs_source_t *> sources;
+	std::unordered_set<obs_scene_t *> visitedScenes;
+};
+
+static void collect_audio_capture_source(obs_source_t *source, AudioCaptureScanContext *context)
+{
+	if (!source || !context) {
+		return;
+	}
+	const char *sourceId = obs_source_get_id(source);
+	if (sourceId && strcmp(sourceId, "pipewire_audio_application_capture") == 0) {
+		context->sources.insert(source);
+	}
+}
+
+static bool collect_audio_capture_scene_item(obs_scene_t *scene, obs_sceneitem_t *item, void *param)
+{
+	UNUSED_PARAMETER(scene);
+	auto *context = static_cast<AudioCaptureScanContext *>(param);
+	obs_source_t *source = obs_sceneitem_get_source(item);
+	if (!source) {
+		return true;
+	}
+	collect_audio_capture_source(source, context);
+
+	obs_scene_t *nestedScene = nullptr;
+	if (obs_sceneitem_is_group(item)) {
+		nestedScene = obs_sceneitem_group_get_scene(item);
+	} else if (obs_source_is_scene(source)) {
+		nestedScene = obs_scene_from_source(source);
+	}
+	if (nestedScene && context->visitedScenes.insert(nestedScene).second) {
+		obs_scene_enum_items(nestedScene, collect_audio_capture_scene_item, context);
+	}
+	return true;
+}
+
+static bool collect_audio_capture_canvas_scene(void *param, obs_source_t *sceneSource)
+{
+	auto *context = static_cast<AudioCaptureScanContext *>(param);
+	collect_audio_capture_source(sceneSource, context);
+	obs_scene_t *scene = obs_scene_from_source(sceneSource);
+	if (scene && context->visitedScenes.insert(scene).second) {
+		obs_scene_enum_items(scene, collect_audio_capture_scene_item, context);
 	}
 	return true;
 }
@@ -1993,8 +2048,34 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	workspace->setSizes({800, 320});
 	mainLayout->addWidget(workspace, 1);
 
+	auto audioMeterRow = new QHBoxLayout();
+	audioMeterRow->setContentsMargins(0, 2, 0, 2);
+	auto audioMeterLabel = new QLabel(QStringLiteral("Audio capturado"), this);
+	audioMeterLabel->setMinimumWidth(112);
+	audioMeterRow->addWidget(audioMeterLabel);
+	audioCaptureMeter = new QProgressBar(this);
+	audioCaptureMeter->setObjectName(QStringLiteral("sessionAudioCaptureMeter"));
+	audioCaptureMeter->setRange(0, 1000);
+	audioCaptureMeter->setValue(0);
+	audioCaptureMeter->setTextVisible(false);
+	audioCaptureMeter->setFixedHeight(9);
+	audioCaptureMeter->setToolTip(QStringLiteral("Nivel de audio recibido por las fuentes de captura de aplicaciones de esta producción"));
+	audioCaptureMeter->setStyleSheet(QStringLiteral(
+	"QProgressBar{border:1px solid palette(mid);border-radius:3px;background:palette(base);}"
+	"QProgressBar::chunk{background:#22c55e;border-radius:2px;}"));
+	audioMeterRow->addWidget(audioCaptureMeter, 1);
+	mainLayout->addLayout(audioMeterRow);
+
+	audioCaptureMeterTimer.setInterval(50);
+	connect(&audioCaptureMeterTimer, &QTimer::timeout, this, &CanvasDock::UpdateAudioCaptureMeter);
+	audioCaptureMeterTimer.start();
+	audioCaptureScanTimer.setInterval(500);
+	connect(&audioCaptureScanTimer, &QTimer::timeout, this, &CanvasDock::RefreshAudioCaptureMeters);
+	audioCaptureScanTimer.start();
+
 	auto buttonRow = new QHBoxLayout();
 	buttonRow->setContentsMargins(0, 0, 0, 0);
+	buttonRow->setSpacing(12);
 
 	auto streamButtonGroup = new QWidget();
 	auto streamButtonGroupLayout = new QHBoxLayout();
@@ -2030,7 +2111,10 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	streamButtonMulti->setVisible(multi_rtmp);
 	streamButtonGroup->layout()->addWidget(streamButtonMulti);
 
-	buttonRow->addWidget(streamButtonGroup);
+	auto leftControlsWidget = new QWidget(this);
+	auto leftControls = new QHBoxLayout(leftControlsWidget);
+	leftControls->setContentsMargins(0, 0, 0, 0);
+	leftControls->setSpacing(4);
 
 	recordButton = new QPushButton;
 	recordButton->setMinimumHeight(30);
@@ -2041,7 +2125,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	recordButton->setStyleSheet(QString::fromUtf8("QPushButton:checked{background: rgb(255,0,0);}"));
 	recordButton->setToolTip(QString::fromUtf8(obs_module_text("RecordVertical")));
 	connect(recordButton, SIGNAL(clicked()), this, SLOT(RecordButtonClicked()));
-	buttonRow->addWidget(recordButton);
+	leftControls->addWidget(recordButton);
 
 	auto replayButtonGroupLayout = new QHBoxLayout();
 	replayButtonGroupLayout->setContentsMargins(0, 0, 0, 0);
@@ -2131,7 +2215,7 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	replayButtonGroupLayout->addWidget(replayEnableButton);
 	replayButtonGroupLayout->addWidget(replayButton);
 
-	buttonRow->addLayout(replayButtonGroupLayout);
+	leftControls->addLayout(replayButtonGroupLayout);
 
 	virtualCamButton = new QPushButton;
 	virtualCamButton->setMinimumHeight(30);
@@ -2145,11 +2229,12 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 		QStringLiteral("\nPer-session virtual camera is disabled until OBS provides an isolated output."));
 	virtualCamButton->setEnabled(false);
 	connect(virtualCamButton, SIGNAL(clicked()), this, SLOT(VirtualCamButtonClicked()));
-	buttonRow->addWidget(virtualCamButton);
+	leftControls->addWidget(virtualCamButton);
 
 	statusLabel = new QLabel;
 	statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-	buttonRow->addWidget(statusLabel, 1);
+	statusLabel->setMaximumWidth(180);
+	leftControls->addWidget(statusLabel);
 
 	recordDurationTimer.setInterval(1000);
 	recordDurationTimer.setSingleShot(false);
@@ -2194,7 +2279,11 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	configButton->setAutoDefault(false);
 	configButton->setToolTip(QString::fromUtf8(obs_module_text("VerticalSettings")));
 	connect(configButton, SIGNAL(clicked()), this, SLOT(ConfigButtonClicked()));
-	buttonRow->addWidget(configButton);
+	auto rightControlsWidget = new QWidget(this);
+	auto rightControls = new QHBoxLayout(rightControlsWidget);
+	rightControls->setContentsMargins(0, 0, 0, 0);
+	rightControls->setSpacing(4);
+	rightControls->addWidget(configButton);
 
 	auto aitumButtonGroupLayout = new QHBoxLayout();
 	aitumButtonGroupLayout->setContentsMargins(0, 0, 0, 0);
@@ -2227,7 +2316,14 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	connect(aitumButton, &QPushButton::clicked, [] { QDesktopServices::openUrl(QUrl("https://aitum.tv")); });
 	aitumButtonGroupLayout->addWidget(aitumButton);
 
-	buttonRow->addLayout(aitumButtonGroupLayout);
+	rightControls->addLayout(aitumButtonGroupLayout);
+
+	const int sideWidth = std::max(leftControlsWidget->sizeHint().width(), rightControlsWidget->sizeHint().width());
+	leftControlsWidget->setMinimumWidth(sideWidth);
+	rightControlsWidget->setMinimumWidth(sideWidth);
+	buttonRow->addWidget(leftControlsWidget, 1);
+	buttonRow->addWidget(streamButtonGroup, 0, Qt::AlignCenter);
+	buttonRow->addWidget(rightControlsWidget, 1);
 
 	setStyleSheet(QString::fromUtf8("QPushButton{padding-left: 4px; padding-right: 4px;}"));
 
@@ -2388,6 +2484,9 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 
 CanvasDock::~CanvasDock()
 {
+	audioCaptureMeterTimer.stop();
+	audioCaptureScanTimer.stop();
+	ClearAudioCaptureMeters();
 	obs_frontend_remove_save_callback(save_load, this);
 	for (auto projector : projectors) {
 		delete projector;
@@ -6079,14 +6178,60 @@ bool CanvasDock::RecreateCanvas(uint32_t width, uint32_t height)
 		multi_output_log(LOG_WARNING, "[Multi-Output Canvas] Rejected invalid canvas dimensions %ux%u", width, height);
 		return false;
 	}
-	if (HasActiveOutputs() || !projectors.empty() ||
-	    (virtualCamOutput && obs_output_active(virtualCamOutput)) || multiCanvasVideo) {
+
+	// The settings dialog previously allowed resizing while this session's
+	// replay buffer was active, but HasActiveOutputs() correctly rejected it.
+	// Pause only that output, rebuild the canvas, and restore its prior state.
+	const bool replayWasActive = replayOutput && obs_output_active(replayOutput);
+	const bool previousReplayAlwaysOn = replayAlwaysOn;
+	const bool previousStartReplay = startReplay;
+	auto restoreReplay = [this, replayWasActive, previousReplayAlwaysOn, previousStartReplay] {
+		if (!replayWasActive) {
+			return;
+		}
+		replayAlwaysOn = previousReplayAlwaysOn;
+		startReplay = previousStartReplay;
+		QTimer::singleShot(0, this, [this] {
+			if (!closingForRemoval) {
+				StartReplayBuffer();
+			}
+		});
+	};
+
+	if (replayWasActive) {
+		replayAlwaysOn = false;
+		startReplay = false;
+		SendVendorEvent("backtrack_stopping");
+		obs_output_stop(replayOutput);
+		for (int wait = 0; wait < 200 && obs_output_active(replayOutput); ++wait) {
+			os_sleep_ms(10);
+		}
+		if (obs_output_active(replayOutput)) {
+			multi_output_log(LOG_ERROR,
+					 "[Multi-Output Canvas] Replay buffer did not stop in time; resize cancelled for session %s",
+					 sessionId.toUtf8().constData());
+			restoreReplay();
+			return false;
+		}
+	}
+
+	if (HasActiveOutputs()) {
 		multi_output_log(LOG_WARNING,
-				 "[Multi-Output Canvas] Cannot resize session %s while an output, projector, or composite virtual camera is active",
+				 "[Multi-Output Canvas] Resize blocked for session %s: another recording, stream, or output is active",
 				 sessionId.toUtf8().constData());
+		restoreReplay();
+		return false;
+	}
+	if (!projectors.empty()) {
+		multi_output_log(LOG_WARNING, "[Multi-Output Canvas] Resize blocked for session %s: close its projectors first",
+				 sessionId.toUtf8().constData());
+		restoreReplay();
 		return false;
 	}
 	if (!EnsureCanvas()) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Cannot resize session %s: its canvas is unavailable",
+				 sessionId.toUtf8().constData());
+		restoreReplay();
 		return false;
 	}
 
@@ -6094,6 +6239,7 @@ bool CanvasDock::RecreateCanvas(uint32_t width, uint32_t height)
 	if (!obs_get_video_info(&ovi)) {
 		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Main OBS video is not ready; cannot resize session %s",
 				 sessionId.toUtf8().constData());
+		restoreReplay();
 		return false;
 	}
 	ovi.base_width = width;
@@ -6108,9 +6254,14 @@ bool CanvasDock::RecreateCanvas(uint32_t width, uint32_t height)
 	const QString retiredName =
 		canvasName + QStringLiteral(" (retired %1)").arg(QUuid::createUuid().toString(QUuid::WithoutBraces));
 	obs_canvas_t *replacement = obs_frontend_add_canvas(replacementName.toUtf8().constData(), &ovi, PROGRAM);
-	if (!replacement) {
-		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to allocate replacement canvas for session %s",
+	if (!replacement || !obs_canvas_has_video(replacement)) {
+		multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Failed to allocate a video mix for replacement canvas in session %s",
 				 sessionId.toUtf8().constData());
+		if (replacement) {
+			obs_canvas_remove(replacement);
+			obs_canvas_release(replacement);
+		}
+		restoreReplay();
 		return false;
 	}
 
@@ -6183,6 +6334,7 @@ bool CanvasDock::RecreateCanvas(uint32_t width, uint32_t height)
 
 	multi_output_log(LOG_INFO, "[Multi-Output Canvas] Recreated session %s canvas at %ux%u without resetting the main OBS video mix",
 			 sessionId.toUtf8().constData(), width, height);
+	restoreReplay();
 	return true;
 }
 
@@ -8467,12 +8619,111 @@ void CanvasDock::ApplySessionAudioMixers()
 	obs_source_release(outputSource);
 
 	obs_canvas_enum_scenes(canvas, apply_session_audio_mixers_to_canvas, &context);
+	RefreshAudioCaptureMeters();
 	audioRoutingValid = context.mismatchedSources == 0;
 	multi_output_log(context.mismatchedSources ? LOG_ERROR : LOG_INFO,
 			 "[Multi-Output Canvas] Audio routing audit: %zu source references across %zu scenes; %zu mask mismatches; %zu shared global sources; mixer %d (mask 0x%02x); session %s",
 			 context.routedSources, context.visitedScenes.size(), context.mismatchedSources,
 			 context.sharedGlobalSources, audioMixerIndex + 1, context.mixerMask,
 			 sessionId.toUtf8().constData());
+}
+
+void CanvasDock::AudioCaptureMeterUpdated(void *param, const float magnitude[MAX_AUDIO_CHANNELS],
+						 const float peak[MAX_AUDIO_CHANNELS],
+						 const float input_peak[MAX_AUDIO_CHANNELS])
+{
+	UNUSED_PARAMETER(magnitude);
+	UNUSED_PARAMETER(input_peak);
+	auto *dock = static_cast<CanvasDock *>(param);
+	if (!dock) {
+		return;
+	}
+	float level = 0.0f;
+	for (size_t i = 0; i < MAX_AUDIO_CHANNELS; ++i) {
+		level = std::max(level, peak[i]);
+	}
+	float previous = dock->audioCapturePeak.load(std::memory_order_relaxed);
+	while (level > previous &&
+	       !dock->audioCapturePeak.compare_exchange_weak(previous, level, std::memory_order_relaxed)) {
+	}
+}
+
+void CanvasDock::RefreshAudioCaptureMeters()
+{
+	if (!canvas || closingForRemoval) {
+		return;
+	}
+	AudioCaptureScanContext context;
+	obs_canvas_enum_scenes(canvas, collect_audio_capture_canvas_scene, &context);
+
+	for (obs_source_t *source : context.sources) {
+		// Capturing the app's audio must never enable OBS local monitoring.
+		// This does not mute the source or remove it from the session's recording mixer.
+		obs_source_set_monitoring_type(source, OBS_MONITORING_TYPE_NONE);
+		if (audioCaptureMeters.find(source) != audioCaptureMeters.end()) {
+			continue;
+		}
+		auto entry = std::make_unique<AudioCaptureMeter>();
+		entry->source = obs_source_get_ref(source);
+		entry->volmeter = obs_volmeter_create(OBS_FADER_LOG);
+		if (!entry->source || !entry->volmeter) {
+			if (entry->volmeter) {
+				obs_volmeter_destroy(entry->volmeter);
+			}
+			if (entry->source) {
+				obs_source_release(entry->source);
+			}
+			continue;
+		}
+		obs_volmeter_add_callback(entry->volmeter, AudioCaptureMeterUpdated, this);
+		if (!obs_volmeter_attach_source(entry->volmeter, source)) {
+			obs_volmeter_remove_callback(entry->volmeter, AudioCaptureMeterUpdated, this);
+			obs_volmeter_destroy(entry->volmeter);
+			obs_source_release(entry->source);
+			continue;
+		}
+		audioCaptureMeters.emplace(source, std::move(entry));
+	}
+
+	for (auto it = audioCaptureMeters.begin(); it != audioCaptureMeters.end();) {
+		if (context.sources.find(it->first) != context.sources.end()) {
+			++it;
+			continue;
+		}
+		auto *entry = it->second.get();
+		obs_volmeter_remove_callback(entry->volmeter, AudioCaptureMeterUpdated, this);
+		obs_volmeter_detach_source(entry->volmeter);
+		obs_volmeter_destroy(entry->volmeter);
+		obs_source_release(entry->source);
+		it = audioCaptureMeters.erase(it);
+	}
+}
+
+void CanvasDock::UpdateAudioCaptureMeter()
+{
+	if (!audioCaptureMeter) {
+		return;
+	}
+	const float sample = audioCapturePeak.exchange(0.0f, std::memory_order_relaxed);
+	audioCaptureDisplayedPeak = std::max(sample, audioCaptureDisplayedPeak * 0.84f);
+	if (audioCaptureDisplayedPeak < 0.002f) {
+		audioCaptureDisplayedPeak = 0.0f;
+	}
+	audioCaptureMeter->setValue(static_cast<int>(std::clamp(audioCaptureDisplayedPeak, 0.0f, 1.0f) * 1000.0f));
+}
+
+void CanvasDock::ClearAudioCaptureMeters()
+{
+	for (auto &item : audioCaptureMeters) {
+		auto *entry = item.second.get();
+		obs_volmeter_remove_callback(entry->volmeter, AudioCaptureMeterUpdated, this);
+		obs_volmeter_detach_source(entry->volmeter);
+		obs_volmeter_destroy(entry->volmeter);
+		obs_source_release(entry->source);
+	}
+	audioCaptureMeters.clear();
+	audioCapturePeak.store(0.0f, std::memory_order_relaxed);
+	audioCaptureDisplayedPeak = 0.0f;
 }
 
 void CanvasDock::SetSessionVisible(bool visible)
