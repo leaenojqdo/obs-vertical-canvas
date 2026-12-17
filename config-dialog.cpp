@@ -1,4 +1,5 @@
 #include "config-dialog.hpp"
+#include "diagnostic-log.hpp"
 
 #include <QCheckBox>
 #include <QComboBox>
@@ -8,6 +9,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QMessageBox>
 #include <QListWidget>
 #include <QPushButton>
 #include <QScrollArea>
@@ -169,6 +171,9 @@ OBSBasicSettings::OBSBasicSettings(CanvasDock *canvas_dock, QMainWindow *parent)
 				   QVariant(VIRTUAL_CAMERA_VERTICAL));
 	virtualCameraMode->addItem(QString::fromUtf8(obs_module_text("VirtualCameraModeMain")), QVariant(VIRTUAL_CAMERA_MAIN));
 	virtualCameraMode->addItem(QString::fromUtf8(obs_module_text("VirtualCameraModeBoth")), QVariant(VIRTUAL_CAMERA_BOTH));
+	virtualCameraMode->setEnabled(false);
+	virtualCameraMode->setToolTip(
+		QStringLiteral("Disabled until the plugin can own an isolated virtual-camera output per production."));
 
 	generalLayout->addRow(QString::fromUtf8(obs_frontend_get_locale_string("Basic.VCam.VirtualCamera")), virtualCameraMode);
 
@@ -1146,9 +1151,11 @@ void OBSBasicSettings::LoadSettings()
 		newVersion->setVisible(true);
 	}
 	resolution->setCurrentText(QString::number(canvasDock->canvas_width) + "x" + QString::number(canvasDock->canvas_height));
-	bool enable = !obs_output_active(canvasDock->recordOutput) && !obs_output_active(canvasDock->virtualCamOutput);
+	bool enable = (!canvasDock->recordOutput || !obs_output_active(canvasDock->recordOutput)) &&
+		      (!canvasDock->virtualCamOutput || !obs_output_active(canvasDock->virtualCamOutput)) &&
+		      canvasDock->projectors.empty();
 	for (auto it = canvasDock->streamOutputs.begin(); it != canvasDock->streamOutputs.end(); ++it) {
-		if (obs_output_active(it->output)) {
+		if (it->output && obs_output_active(it->output)) {
 			enable = false;
 		}
 	}
@@ -1259,34 +1266,17 @@ void OBSBasicSettings::SaveSettings()
 	}
 
 	const auto res = resolution->currentText();
-	uint32_t width, height;
+	uint32_t width = 0, height = 0;
 	if (sscanf(res.toUtf8().constData(), "%dx%d", &width, &height) == 2 && width > 0 && height > 0 &&
 	    (width != canvasDock->canvas_width || height != canvasDock->canvas_height)) {
-		if (obs_output_active(canvasDock->replayOutput)) {
-			obs_output_stop(canvasDock->replayOutput);
+		// OBS 32.2 refuses to reset an auxiliary mix while the main mix is active.
+		// Rebuild only this session's canvas and move its existing scenes instead.
+		if (!canvasDock->RecreateCanvas(width, height)) {
+			QMessageBox::warning(this, QStringLiteral("Multi-Output Canvas"),
+					     QStringLiteral("No se pudo reconstruir esta producción con la nueva resolución. "
+							    "Se conservó la configuración anterior."));
+			resolution->setCurrentText(QString("%1x%2").arg(canvasDock->canvas_width).arg(canvasDock->canvas_height));
 		}
-
-		blog(LOG_INFO, "[Vertical Canvas] resolution changed from %dx%d to %dx%d", canvasDock->canvas_width,
-		     canvasDock->canvas_height, width, height);
-
-		canvasDock->canvas_width = width;
-		canvasDock->canvas_height = height;
-		obs_video_info ovi;
-		obs_get_video_info(&ovi);
-		ovi.base_width = width;
-		ovi.base_height = height;
-		ovi.output_width = width;
-		ovi.output_height = height;
-		obs_canvas_reset_video(canvasDock->canvas, &ovi);
-
-		auto t = obs_weak_source_get_source(canvasDock->source);
-		if (obs_source_get_type(t) == OBS_SOURCE_TYPE_TRANSITION) {
-			obs_transition_set_size(t, width, height);
-		}
-		obs_source_release(t);
-
-		canvasDock->LoadScenes();
-		canvasDock->ProfileChanged();
 	}
 	if (virtualCameraMode->currentIndex() >= 0) {
 		canvasDock->virtual_cam_mode = virtualCameraMode->currentIndex();
@@ -1331,7 +1321,7 @@ void OBSBasicSettings::SaveSettings()
 		canvasDock->replayPath = replayPath;
 		canvasDock->startReplay = startReplay;
 		if (canvasDock->replayAlwaysOn || startReplay) {
-			if (obs_output_active(canvasDock->replayOutput)) {
+			if (canvasDock->replayOutput && obs_output_active(canvasDock->replayOutput)) {
 				canvasDock->StopReplayBuffer();
 				QTimer::singleShot(500, this, [this] { canvasDock->CheckReplayBuffer(true); });
 			} else {
@@ -1349,8 +1339,9 @@ void OBSBasicSettings::SaveSettings()
 				StreamServer so;
 				so.stream_server = ss;
 				so.stream_key = sk;
-				std::string service_name = "vertical_canvas_stream_service_";
-				service_name += std::to_string(idx);
+				std::string service_name =
+					"multi_output_stream_service_" + canvasDock->GetSessionId().left(8).toStdString() + "_" +
+					std::to_string(idx);
 				bool whip = strstr(so.stream_server.c_str(), "whip") != nullptr;
 				so.service = obs_service_create(whip ? "whip_custom" : "rtmp_custom", service_name.c_str(), nullptr,
 								nullptr);
@@ -1360,7 +1351,7 @@ void OBSBasicSettings::SaveSettings()
 			if (sk != canvasDock->streamOutputs[idx].stream_key || ss != canvasDock->streamOutputs[idx].stream_server) {
 				canvasDock->streamOutputs[idx].stream_key = sk;
 				canvasDock->streamOutputs[idx].stream_server = ss;
-				if (obs_output_active(canvasDock->streamOutputs[idx].output)) {
+				if (canvasDock->streamOutputs[idx].output && obs_output_active(canvasDock->streamOutputs[idx].output)) {
 					//TODO restart
 					//StopStream();
 					//StartStream();
@@ -1370,21 +1361,30 @@ void OBSBasicSettings::SaveSettings()
 		}
 
 		if (canvasDock->streamOutputs.size() > servers.size()) {
-			for (auto idx = canvasDock->streamOutputs.size() - 1; idx >= servers.size(); idx--) {
-				if (obs_output_active(canvasDock->streamOutputs[idx].output)) {
-					obs_output_stop(canvasDock->streamOutputs[idx].output);
+			for (size_t idx = canvasDock->streamOutputs.size(); idx > servers.size();) {
+				--idx;
+				auto &stream = canvasDock->streamOutputs[idx];
+				if (stream.output && obs_output_active(stream.output)) {
+					// Stopping an OBS output is asynchronous. Keep its output and
+					// service references alive; the user can apply the removal again
+					// after OBS confirms that this stream has stopped.
+					obs_output_stop(stream.output);
+					stream.enabled = false;
+					multi_output_log(LOG_WARNING,
+							 "[Multi-Output Canvas] Deferred removal of active stream '%s' from session %s until it stops; apply settings again afterwards",
+							 stream.name.c_str(), canvasDock->GetSessionId().toUtf8().constData());
+					continue;
 				}
-				auto old_enc = obs_output_get_video_encoder(canvasDock->streamOutputs[idx].output);
-				for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
-					auto old_audio_enc = obs_output_get_audio_encoder(canvasDock->streamOutputs[idx].output, i);
-					if (old_audio_enc) {
-						obs_encoder_release(old_audio_enc);
-					}
+				if (stream.output) {
+					obs_output_release(stream.output);
 				}
-				obs_output_release(canvasDock->streamOutputs[idx].output);
-				obs_service_release(canvasDock->streamOutputs[idx].service);
-				obs_encoder_release(old_enc);
-				canvasDock->streamOutputs.pop_back();
+				if (stream.service) {
+					obs_service_release(stream.service);
+				}
+				if (stream.settings) {
+					obs_data_release(stream.settings);
+				}
+				canvasDock->streamOutputs.erase(canvasDock->streamOutputs.begin() + idx);
 			}
 		}
 	}
@@ -1412,9 +1412,7 @@ void OBSBasicSettings::SaveSettings()
 		canvasDock->stream_encoder = se.constData();
 		for (auto it = canvasDock->streamOutputs.begin(); it != canvasDock->streamOutputs.end(); ++it) {
 			if (it->output && !obs_output_active(it->output)) {
-				auto old_enc = obs_output_get_video_encoder(it->output);
 				obs_output_set_video_encoder(it->output, nullptr);
-				obs_encoder_release(old_enc);
 			}
 		}
 	}
@@ -1424,11 +1422,7 @@ void OBSBasicSettings::SaveSettings()
 			if (canvasDock->stream_audio_track != i) {
 				for (auto it = canvasDock->streamOutputs.begin(); it != canvasDock->streamOutputs.end(); ++it) {
 					if (it->output && !obs_output_active(it->output)) {
-						auto old_enc = obs_output_get_audio_encoder(it->output, 0);
-						if (old_enc) {
-							obs_output_set_audio_encoder(it->output, nullptr, 0);
-							obs_encoder_release(old_enc);
-						}
+						obs_output_set_audio_encoder(it->output, nullptr, 0);
 					}
 				}
 				canvasDock->stream_audio_track = i;
@@ -1452,14 +1446,10 @@ void OBSBasicSettings::SaveSettings()
 		if ((canvasDock->recordOutput && !obs_output_active(canvasDock->recordOutput)) ||
 		    (canvasDock->replayOutput && !obs_output_active(canvasDock->replayOutput))) {
 			if (canvasDock->recordOutput) {
-				auto old_enc = obs_output_get_video_encoder(canvasDock->recordOutput);
 				obs_output_set_video_encoder(canvasDock->recordOutput, nullptr);
-				obs_encoder_release(old_enc);
 			}
 			if (canvasDock->replayOutput) {
-				auto old_enc = obs_output_get_video_encoder(canvasDock->replayOutput);
 				obs_output_set_video_encoder(canvasDock->replayOutput, nullptr);
-				obs_encoder_release(old_enc);
 			}
 		}
 	}
@@ -1481,18 +1471,10 @@ void OBSBasicSettings::SaveSettings()
 		    (canvasDock->replayOutput && !obs_output_active(canvasDock->replayOutput))) {
 			for (size_t i = 0; i < MAX_AUDIO_MIXES; i++) {
 				if (canvasDock->recordOutput) {
-					auto old_enc = obs_output_get_audio_encoder(canvasDock->recordOutput, i);
-					if (old_enc) {
-						obs_output_set_audio_encoder(canvasDock->recordOutput, nullptr, i);
-						obs_encoder_release(old_enc);
-					}
+					obs_output_set_audio_encoder(canvasDock->recordOutput, nullptr, i);
 				}
 				if (canvasDock->replayOutput) {
-					auto old_enc = obs_output_get_audio_encoder(canvasDock->replayOutput, i);
-					if (old_enc) {
-						obs_output_set_audio_encoder(canvasDock->replayOutput, nullptr, i);
-						obs_encoder_release(old_enc);
-					}
+					obs_output_set_audio_encoder(canvasDock->replayOutput, nullptr, i);
 				}
 			}
 		}

@@ -1,0 +1,91 @@
+diff --git a/src/pipewire-audio-capture-app.c b/src/pipewire-audio-capture-app.c
+index 74943b3..0000000 100644
+--- a/src/pipewire-audio-capture-app.c
++++ b/src/pipewire-audio-capture-app.c
+@@ -285,26 +285,35 @@
+-static bool node_is_targeted(struct obs_pw_audio_capture_app *pwac, struct target_node *node)
+-{
+-	bool targeted = false;
+-	for (size_t i = 0; i < pwac->selections.num && !targeted; i++) {
+-		const char *selection = pwac->selections.array[i];
+-
+-		targeted = (astrcmpi(selection, node->binary) == 0 || astrcmpi(selection, node->app_name) == 0 ||
+-			    astrcmpi(selection, node->name) == 0);
+-
+-		if (!targeted && node->client_id) {
+-			struct obs_pw_audio_proxy_list_iter iter;
+-			obs_pw_audio_proxy_list_iter_init(&iter, &pwac->clients);
+-
+-			struct target_client *client;
+-			while (obs_pw_audio_proxy_list_iter_next(&iter, (void **)&client)) {
+-				if (client->id == node->client_id) {
+-					targeted = (astrcmpi(selection, client->binary) == 0 ||
+-						    astrcmpi(selection, client->app_name) == 0);
+-					break;
+-				}
+-			}
+-		}
+-	}
+-
+-	return targeted ^ pwac->except;
+-}
++static bool node_is_targeted(struct obs_pw_audio_capture_app *pwac, struct target_node *node)
++{
++	bool targeted = false;
++	for (size_t i = 0; i < pwac->selections.num && !targeted; i++) {
++		const char *selection = pwac->selections.array[i];
++
++		/* A node-id selection captures one PipeWire playback stream only.
++		 * App-name selections below retain the original whole-application mode. */
++		if (strncmp(selection, "node-id:", 8) == 0) {
++			char *end = NULL;
++			const unsigned long selected_id = strtoul(selection + 8, &end, 10);
++			targeted = end != selection + 8 && *end == '\0' && selected_id == node->id;
++		} else {
++			targeted = (astrcmpi(selection, node->binary) == 0 ||
++				    astrcmpi(selection, node->app_name) == 0 ||
++				    astrcmpi(selection, node->name) == 0);
++
++			if (!targeted && node->client_id) {
++				struct obs_pw_audio_proxy_list_iter iter;
++				obs_pw_audio_proxy_list_iter_init(&iter, &pwac->clients);
++
++				struct target_client *client;
++				while (obs_pw_audio_proxy_list_iter_next(&iter, (void **)&client)) {
++					if (client->id == node->client_id) {
++						targeted = (astrcmpi(selection, client->binary) == 0 ||
++							    astrcmpi(selection, client->app_name) == 0);
++						break;
++					}
++				}
++			}
++		}
++	}
++
++	return targeted ^ pwac->except;
++}
+@@ -892,5 +892,19 @@
+-		if (!display) {
+-			display = node->name;
+-		}
+-
+-		da_push_back(targets, &display);
++		if (!display) {
++			display = node->name;
++		}
++
++		/* Keep app-wide selection, and expose each PipeWire playback node
++		 * as an independently selectable stream. Node IDs are runtime-only;
++		 * reselect a stream after its application/audio graph is recreated. */
++		struct dstr stream_label;
++		struct dstr stream_value;
++		dstr_init(&stream_label);
++		dstr_init(&stream_value);
++		dstr_printf(&stream_label, "%s - %s (PipeWire node %u)", display,
++			    node->name ? node->name : "Audio stream", node->id);
++		dstr_printf(&stream_value, "node-id:%u", node->id);
++		obs_property_list_add_string(list, stream_label.array, stream_value.array);
++		dstr_free(&stream_label);
++		dstr_free(&stream_value);
++
++		da_push_back(targets, &display);

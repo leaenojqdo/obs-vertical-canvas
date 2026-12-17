@@ -186,7 +186,7 @@ void multi_canvas_source_remove_canvas(void *data, obs_canvas_t *canvas)
 }
 
 struct obs_source_info multi_canvas_source = {
-	.id = "vertical_multi_canvas_source",
+	.id = "multi_output_canvas_source",
 	.type = OBS_SOURCE_TYPE_INPUT,
 	.output_flags = OBS_SOURCE_VIDEO | OBS_SOURCE_CAP_DISABLED | OBS_SOURCE_CUSTOM_DRAW,
 	.get_name = multi_canvas_get_name,

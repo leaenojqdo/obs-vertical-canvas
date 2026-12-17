@@ -1,7 +1,9 @@
 #pragma once
 
+#include <atomic>
 #include <memory>
 #include <mutex>
+#include <unordered_map>
 #include <obs-frontend-api.h>
 #include <QDockWidget>
 #include <QLabel>
@@ -65,6 +67,8 @@ class CanvasScenesDock;
 class CanvasSourcesDock;
 class CanvasTransitionsDock;
 class OBSProjector;
+struct AudioCaptureMeter;
+class SessionAudioMeterWidget;
 
 class StreamServer {
 public:
@@ -91,10 +95,29 @@ class CanvasDock : public QFrame {
 
 private:
 	QPointer<QAction> action;
+	QString sessionId;
+	QString sessionName;
+	QString canvasName;
 	QString newer_version_available;
 	QVBoxLayout *mainLayout;
 	OBSQTDisplay *preview;
 	bool preview_disabled = false;
+	bool sessionVisible = false;
+	int audioMixerIndex = -1;
+	bool audioRoutingValid = true;
+	bool audioEncoderReady = false;
+	int audioSessionSourceCount = 0;
+	SessionAudioMeterWidget *audioCaptureMeter = nullptr;
+	QTimer audioCaptureMeterTimer;
+	QTimer audioCaptureScanTimer;
+	std::unordered_map<obs_source_t *, std::unique_ptr<AudioCaptureMeter>> audioCaptureMeters;
+	std::atomic<float> audioCapturePeakLeft{0.0f};
+	std::atomic<float> audioCapturePeakRight{0.0f};
+	std::atomic<uint64_t> audioCaptureLastCallbackNs{0};
+	float audioCaptureDisplayedPeakLeft = 0.0f;
+	float audioCaptureDisplayedPeakRight = 0.0f;
+	int audioCaptureSourceCount = 0;
+	bool downstreamKeyerRegistered = false;
 	QFrame *previewDisabledWidget;
 	QPushButton *configButton;
 	OBSWeakSource source;
@@ -205,6 +228,7 @@ private:
 	bool recordingMatchMain;
 	bool startReplay;
 	bool replayAlwaysOn;
+	bool closingForRemoval = false;
 	uint32_t replayDuration;
 	std::string replayPath;
 	std::string replayFilename;
@@ -234,6 +258,7 @@ private:
 	uint32_t max_time_sec = 0;
 
 	QString currentSceneName;
+	QString currentTransitionName;
 	bool first_time = false;
 	bool multi_rtmp = false;
 	bool disable_stream_settings = false;
@@ -324,6 +349,14 @@ private:
 	void AddSourceToScene(obs_source_t *source);
 	void AddSourceTypeToMenu(QMenu *popup, const char *source_type, const char *name);
 
+	bool EnsureCanvas();
+	bool RecreateCanvas(uint32_t width, uint32_t height);
+	void RefreshAudioCaptureMeters();
+	void UpdateAudioCaptureMeter();
+	void ClearAudioCaptureMeters();
+	static void AudioCaptureMeterUpdated(void *param, const float magnitude[MAX_AUDIO_CHANNELS],
+					    const float peak[MAX_AUDIO_CHANNELS],
+					    const float input_peak[MAX_AUDIO_CHANNELS]);
 	bool StartVideo();
 	void HandleRecordError(int code, QString last_error);
 
@@ -449,10 +482,23 @@ private slots:
 public:
 	CanvasDock(obs_data_t *settings, QWidget *parent = nullptr);
 	~CanvasDock();
+	QString GetSessionId() const { return sessionId; }
+	QString GetSessionName() const { return sessionName; }
+	int GetAudioMixerIndex() const { return audioMixerIndex; }
+	void SetSessionName(const QString &name) { sessionName = name; }
+	QString GetCanvasName() const { return canvasName; }
+	QString GetCompositeCanvasName() const { return QStringLiteral("MultiOutputComposite_%1").arg(sessionId); }
+	QString GetHotkeyId(const QString &name) const { return QStringLiteral("MultiOutputCanvas_%1_%2").arg(sessionId, name); }
 
 	void ClearScenes();
 	void StartChangingSceneCollection() { switching = true; }
 	void StopOutputs();
+	void RequestStopForClose();
+	void SetSessionVisible(bool visible);
+	void SetAudioMixerIndex(int index);
+	void ApplySessionAudioMixers();
+	bool HasActiveOutputs() const;
+	bool IsClosingForRemoval() const { return closingForRemoval; }
 	void LoadScenes();
 	void LogScenes();
 	void FinishLoading();
