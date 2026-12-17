@@ -8743,7 +8743,7 @@ void CanvasDock::RefreshAudioCaptureMeters()
 		}
 		auto entry = std::make_unique<AudioCaptureMeter>();
 		entry->source = obs_source_get_ref(source);
-		entry->volmeter = obs_volmeter_create(OBS_FADER_LOG);
+		entry->volmeter = obs_volmeter_create(OBS_FADER_IEC);
 		if (!entry->source || !entry->volmeter) {
 			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Could not create application audio meter in session %s",
 					 sessionId.toUtf8().constData());
@@ -8801,7 +8801,7 @@ void CanvasDock::ClearAudioCaptureMeters()
 {
 	for (auto &item : audioCaptureMeters) {
 		auto *entry = item.second.get();
-		obs_volmeter_remove_callback(entry->volmeter, AudioCaptureMeterUpdated, this);
+		obs_volmeter_remove_callback(entry->volmeter, AudioCaptureMeterUpdated, entry);
 		obs_volmeter_detach_source(entry->volmeter);
 		obs_volmeter_destroy(entry->volmeter);
 		obs_source_release(entry->source);
