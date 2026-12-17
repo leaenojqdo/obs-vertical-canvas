@@ -10,7 +10,6 @@
 #include <qlistwidget.h>
 #include <QMovie>
 #include <QPixmap>
-#include <QProgressBar>
 #include <qpushbutton.h>
 #include <QResizeEvent>
 #include <QStackedWidget>
@@ -69,6 +68,7 @@ class CanvasSourcesDock;
 class CanvasTransitionsDock;
 class OBSProjector;
 struct AudioCaptureMeter;
+class SessionAudioMeterWidget;
 
 class StreamServer {
 public:
@@ -105,12 +105,16 @@ private:
 	bool sessionVisible = false;
 	int audioMixerIndex = -1;
 	bool audioRoutingValid = true;
-	QProgressBar *audioCaptureMeter = nullptr;
+	SessionAudioMeterWidget *audioCaptureMeter = nullptr;
 	QTimer audioCaptureMeterTimer;
 	QTimer audioCaptureScanTimer;
 	std::unordered_map<obs_source_t *, std::unique_ptr<AudioCaptureMeter>> audioCaptureMeters;
-	std::atomic<float> audioCapturePeak{0.0f};
-	float audioCaptureDisplayedPeak = 0.0f;
+	std::atomic<float> audioCapturePeakLeft{0.0f};
+	std::atomic<float> audioCapturePeakRight{0.0f};
+	std::atomic<uint64_t> audioCaptureLastCallbackNs{0};
+	float audioCaptureDisplayedPeakLeft = 0.0f;
+	float audioCaptureDisplayedPeakRight = 0.0f;
+	int audioCaptureSourceCount = 0;
 	bool downstreamKeyerRegistered = false;
 	QFrame *previewDisabledWidget;
 	QPushButton *configButton;

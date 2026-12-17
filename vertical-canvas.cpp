@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <list>
 #include <mutex>
 #include <unordered_map>
@@ -72,9 +73,101 @@ OBS_MODULE_USE_DEFAULT_LOCALE("multi-output-canvas", "en-US")
 
 #define SPACER_LABEL_MARGIN 6.0f
 
+class SessionAudioMeterWidget final : public QWidget {
+public:
+	explicit SessionAudioMeterWidget(QWidget *parent = nullptr) : QWidget(parent)
+	{
+		setObjectName(QStringLiteral("sessionAudioCaptureMeter"));
+		setMinimumHeight(76);
+		setMaximumHeight(76);
+		setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+		setToolTip(QStringLiteral("Medidor estéreo independiente del audio capturado por las aplicaciones de esta producción"));
+	}
+	void setLevels(float left, float right)
+	{
+		leftLevel = std::clamp(left, 0.0f, 1.0f);
+		rightLevel = std::clamp(right, 0.0f, 1.0f);
+		update();
+	}
+	void setStatus(int detected, int attached, bool receiving)
+	{
+		sourceCount = detected;
+		attachedCount = attached;
+		hasRecentAudio = receiving;
+		update();
+	}
+protected:
+	void paintEvent(QPaintEvent *) override
+	{
+		QPainter p(this);
+		p.setRenderHint(QPainter::Antialiasing, true);
+		p.fillRect(rect(), palette().color(QPalette::Window));
+		QFont hf = font();
+		hf.setBold(true);
+		hf.setPointSizeF(std::max(8.0, hf.pointSizeF() - 1.0));
+		p.setFont(hf);
+		p.setPen(palette().color(QPalette::WindowText));
+		p.drawText(10, 14, QStringLiteral("AUDIO CAPTURADO · L/R"));
+		QFont sf = font();
+		sf.setPointSizeF(std::max(7.0, sf.pointSizeF() - 2.0));
+		p.setFont(sf);
+		QString status;
+		QColor statusColor = palette().color(QPalette::Text);
+		if (!sourceCount) {
+			status = QStringLiteral("Sin fuentes de captura");
+			statusColor = QColor(150,150,150);
+		} else if (attachedCount < sourceCount) {
+			status = QStringLiteral("Error conectando medidor (%1/%2)").arg(attachedCount).arg(sourceCount);
+			statusColor = QColor(235,165,55);
+		} else if (!hasRecentAudio) {
+			status = QStringLiteral("Fuente conectada · esperando muestras");
+			statusColor = QColor(235,165,55);
+		} else {
+			status = QStringLiteral("Señal recibida · %1 fuente(s)").arg(sourceCount);
+			statusColor = QColor(75,190,105);
+		}
+		p.setPen(statusColor);
+		p.drawText(std::max(150, width() - 245), 14, status);
+		const int x=34, w=std::max(20,width()-46);
+		drawChannel(p, QStringLiteral("L"), leftLevel, x, 23, w, 9);
+		drawChannel(p, QStringLiteral("R"), rightLevel, x, 41, w, 9);
+		p.setFont(sf);
+		p.setPen(palette().color(QPalette::Mid));
+		const struct { float pos; const char *label; } ticks[] = {
+			{0.025f,"-60"},{0.075f,"-50"},{0.15f,"-40"},{0.30f,"-30"},
+			{0.50f,"-20"},{0.75f,"-9"},{1.0f,"0 dB"}
+		};
+		for (const auto &t : ticks) {
+			int tx=x+static_cast<int>(t.pos*w);
+			p.drawLine(tx,53,tx,56);
+			p.drawText(tx-10,67,QString::fromLatin1(t.label));
+		}
+	}
+private:
+	void drawChannel(QPainter &p,const QString &label,float level,int x,int y,int w,int h)
+	{
+		p.setPen(palette().color(QPalette::WindowText));
+		p.drawText(10,y+h-1,label);
+		constexpr int segments=40, gap=2;
+		const int sw=std::max(1,(w-(segments-1)*gap)/segments);
+		for(int i=0;i<segments;i++) {
+			float edge=float(i+1)/segments;
+			QColor color=edge<=0.75f?QColor(35,145,65):edge<=0.90f?QColor(205,165,35):QColor(190,55,50);
+			p.setPen(Qt::NoPen);
+			p.setBrush(edge<=level?color:color.darker(350));
+			p.drawRoundedRect(QRect(x+i*(sw+gap),y,sw,h),1,1);
+		}
+	}
+	float leftLevel=0.0f,rightLevel=0.0f;
+	int sourceCount=0,attachedCount=0;
+	bool hasRecentAudio=false;
+};
+
 struct AudioCaptureMeter {
 	obs_source_t *source = nullptr;
 	obs_volmeter_t *volmeter = nullptr;
+	CanvasDock *dock = nullptr;
+	int channels = 2;
 };
 
 inline std::list<CanvasDock *> canvas_docks;
@@ -2048,23 +2141,8 @@ CanvasDock::CanvasDock(obs_data_t *settings, QWidget *parent)
 	workspace->setSizes({800, 320});
 	mainLayout->addWidget(workspace, 1);
 
-	auto audioMeterRow = new QHBoxLayout();
-	audioMeterRow->setContentsMargins(0, 2, 0, 2);
-	auto audioMeterLabel = new QLabel(QStringLiteral("Audio capturado"), this);
-	audioMeterLabel->setMinimumWidth(112);
-	audioMeterRow->addWidget(audioMeterLabel);
-	audioCaptureMeter = new QProgressBar(this);
-	audioCaptureMeter->setObjectName(QStringLiteral("sessionAudioCaptureMeter"));
-	audioCaptureMeter->setRange(0, 1000);
-	audioCaptureMeter->setValue(0);
-	audioCaptureMeter->setTextVisible(false);
-	audioCaptureMeter->setFixedHeight(9);
-	audioCaptureMeter->setToolTip(QStringLiteral("Nivel de audio recibido por las fuentes de captura de aplicaciones de esta producción"));
-	audioCaptureMeter->setStyleSheet(QStringLiteral(
-	"QProgressBar{border:1px solid palette(mid);border-radius:3px;background:palette(base);}"
-	"QProgressBar::chunk{background:#22c55e;border-radius:2px;}"));
-	audioMeterRow->addWidget(audioCaptureMeter, 1);
-	mainLayout->addLayout(audioMeterRow);
+	audioCaptureMeter = new SessionAudioMeterWidget(this);
+	mainLayout->addWidget(audioCaptureMeter);
 
 	audioCaptureMeterTimer.setInterval(50);
 	connect(&audioCaptureMeterTimer, &QTimer::timeout, this, &CanvasDock::UpdateAudioCaptureMeter);
@@ -8634,18 +8712,18 @@ void CanvasDock::AudioCaptureMeterUpdated(void *param, const float magnitude[MAX
 {
 	UNUSED_PARAMETER(magnitude);
 	UNUSED_PARAMETER(input_peak);
-	auto *dock = static_cast<CanvasDock *>(param);
-	if (!dock) {
-		return;
-	}
-	float level = 0.0f;
-	for (size_t i = 0; i < MAX_AUDIO_CHANNELS; ++i) {
-		level = std::max(level, peak[i]);
-	}
-	float previous = dock->audioCapturePeak.load(std::memory_order_relaxed);
-	while (level > previous &&
-	       !dock->audioCapturePeak.compare_exchange_weak(previous, level, std::memory_order_relaxed)) {
-	}
+	auto *entry = static_cast<AudioCaptureMeter *>(param);
+	if (!entry || !entry->dock) return;
+	auto *dock = entry->dock;
+	const float left = std::clamp(peak[0], 0.0f, 1.0f);
+	const float right = entry->channels <= 1 ? left : std::clamp(peak[1], 0.0f, 1.0f);
+	auto updatePeak=[](std::atomic<float> &target,float value) {
+		float previous=target.load(std::memory_order_relaxed);
+		while(value>previous && !target.compare_exchange_weak(previous,value,std::memory_order_relaxed)) {}
+	};
+	updatePeak(dock->audioCapturePeakLeft,left);
+	updatePeak(dock->audioCapturePeakRight,right);
+	dock->audioCaptureLastCallbackNs.store(os_gettime_ns(),std::memory_order_relaxed);
 }
 
 void CanvasDock::RefreshAudioCaptureMeters()
@@ -8667,31 +8745,36 @@ void CanvasDock::RefreshAudioCaptureMeters()
 		entry->source = obs_source_get_ref(source);
 		entry->volmeter = obs_volmeter_create(OBS_FADER_LOG);
 		if (!entry->source || !entry->volmeter) {
-			if (entry->volmeter) {
-				obs_volmeter_destroy(entry->volmeter);
-			}
-			if (entry->source) {
-				obs_source_release(entry->source);
-			}
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Could not create application audio meter in session %s",
+					 sessionId.toUtf8().constData());
+			if (entry->volmeter) obs_volmeter_destroy(entry->volmeter);
+			if (entry->source) obs_source_release(entry->source);
 			continue;
 		}
-		obs_volmeter_add_callback(entry->volmeter, AudioCaptureMeterUpdated, this);
+		entry->dock = this;
+		obs_volmeter_add_callback(entry->volmeter, AudioCaptureMeterUpdated, entry.get());
 		if (!obs_volmeter_attach_source(entry->volmeter, source)) {
-			obs_volmeter_remove_callback(entry->volmeter, AudioCaptureMeterUpdated, this);
+			multi_output_log(LOG_ERROR, "[Multi-Output Canvas] Could not attach meter to captured application '%s' in session %s",
+					 obs_source_get_name(source), sessionId.toUtf8().constData());
+			obs_volmeter_remove_callback(entry->volmeter, AudioCaptureMeterUpdated, entry.get());
 			obs_volmeter_destroy(entry->volmeter);
 			obs_source_release(entry->source);
 			continue;
 		}
+		entry->channels = std::max(1, obs_volmeter_get_nr_channels(entry->volmeter));
+		multi_output_log(LOG_INFO, "[Multi-Output Canvas] Attached %d-channel audio meter to '%s' in session %s",
+				 entry->channels, obs_source_get_name(source), sessionId.toUtf8().constData());
 		audioCaptureMeters.emplace(source, std::move(entry));
 	}
 
+	audioCaptureSourceCount = static_cast<int>(context.sources.size());
 	for (auto it = audioCaptureMeters.begin(); it != audioCaptureMeters.end();) {
 		if (context.sources.find(it->first) != context.sources.end()) {
 			++it;
 			continue;
 		}
 		auto *entry = it->second.get();
-		obs_volmeter_remove_callback(entry->volmeter, AudioCaptureMeterUpdated, this);
+		obs_volmeter_remove_callback(entry->volmeter, AudioCaptureMeterUpdated, entry);
 		obs_volmeter_detach_source(entry->volmeter);
 		obs_volmeter_destroy(entry->volmeter);
 		obs_source_release(entry->source);
@@ -8701,15 +8784,17 @@ void CanvasDock::RefreshAudioCaptureMeters()
 
 void CanvasDock::UpdateAudioCaptureMeter()
 {
-	if (!audioCaptureMeter) {
-		return;
-	}
-	const float sample = audioCapturePeak.exchange(0.0f, std::memory_order_relaxed);
-	audioCaptureDisplayedPeak = std::max(sample, audioCaptureDisplayedPeak * 0.84f);
-	if (audioCaptureDisplayedPeak < 0.002f) {
-		audioCaptureDisplayedPeak = 0.0f;
-	}
-	audioCaptureMeter->setValue(static_cast<int>(std::clamp(audioCaptureDisplayedPeak, 0.0f, 1.0f) * 1000.0f));
+	if (!audioCaptureMeter) return;
+	const float left=audioCapturePeakLeft.exchange(0.0f,std::memory_order_relaxed);
+	const float right=audioCapturePeakRight.exchange(0.0f,std::memory_order_relaxed);
+	audioCaptureDisplayedPeakLeft=std::max(left,audioCaptureDisplayedPeakLeft*0.86f);
+	audioCaptureDisplayedPeakRight=std::max(right,audioCaptureDisplayedPeakRight*0.86f);
+	if(audioCaptureDisplayedPeakLeft<0.0005f) audioCaptureDisplayedPeakLeft=0.0f;
+	if(audioCaptureDisplayedPeakRight<0.0005f) audioCaptureDisplayedPeakRight=0.0f;
+	const uint64_t last=audioCaptureLastCallbackNs.load(std::memory_order_relaxed);
+	const bool receiving=last && os_gettime_ns()-last<1000000000ULL;
+	audioCaptureMeter->setLevels(audioCaptureDisplayedPeakLeft,audioCaptureDisplayedPeakRight);
+	audioCaptureMeter->setStatus(audioCaptureSourceCount,static_cast<int>(audioCaptureMeters.size()),receiving);
 }
 
 void CanvasDock::ClearAudioCaptureMeters()
@@ -8722,8 +8807,12 @@ void CanvasDock::ClearAudioCaptureMeters()
 		obs_source_release(entry->source);
 	}
 	audioCaptureMeters.clear();
-	audioCapturePeak.store(0.0f, std::memory_order_relaxed);
-	audioCaptureDisplayedPeak = 0.0f;
+	audioCapturePeakLeft.store(0.0f, std::memory_order_relaxed);
+	audioCapturePeakRight.store(0.0f, std::memory_order_relaxed);
+	audioCaptureLastCallbackNs.store(0, std::memory_order_relaxed);
+	audioCaptureDisplayedPeakLeft = 0.0f;
+	audioCaptureDisplayedPeakRight = 0.0f;
+	audioCaptureSourceCount = 0;
 }
 
 void CanvasDock::SetSessionVisible(bool visible)
